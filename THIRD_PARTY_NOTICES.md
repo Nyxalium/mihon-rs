@@ -50,6 +50,9 @@ Direct dependencies (check the linked crates for their transitive dependencies):
 | regex 1 | MIT OR Apache-2.0 |
 | zip 2 | MIT |
 | ureq 2 | MIT OR Apache-2.0 |
+| tar 0.4 | MIT OR Apache-2.0 |
+| rar-reader 0.1 | BSD-2-Clause (port of libarchive RAR readers; see its NOTICE/LICENSE) |
+| sevenz-rust2 0.28 | Apache-2.0 |
 | serde_json 1 | MIT OR Apache-2.0 |
 | flate2 1 | MIT OR Apache-2.0 |
 | rhai 1 | MIT OR Apache-2.0 |

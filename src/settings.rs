@@ -242,6 +242,117 @@ impl LibrarySortSetting {
     }
 }
 
+/// Accent color used for primary controls, highlights and gradients.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AccentColor {
+    Blue,
+    Purple,
+    Green,
+    Orange,
+    Pink,
+    Teal,
+}
+
+impl AccentColor {
+    pub const ALL: [AccentColor; 6] = [
+        AccentColor::Blue,
+        AccentColor::Purple,
+        AccentColor::Green,
+        AccentColor::Orange,
+        AccentColor::Pink,
+        AccentColor::Teal,
+    ];
+
+    pub fn code(self) -> &'static str {
+        match self {
+            AccentColor::Blue => "blue",
+            AccentColor::Purple => "purple",
+            AccentColor::Green => "green",
+            AccentColor::Orange => "orange",
+            AccentColor::Pink => "pink",
+            AccentColor::Teal => "teal",
+        }
+    }
+
+    pub fn from_setting(value: &str) -> Option<Self> {
+        match value.trim().to_lowercase().as_str() {
+            "blue" | "mavi" | "default" => Some(AccentColor::Blue),
+            "purple" | "mor" | "violet" => Some(AccentColor::Purple),
+            "green" | "yesil" | "yeşil" => Some(AccentColor::Green),
+            "orange" | "turuncu" => Some(AccentColor::Orange),
+            "pink" | "pembe" | "rose" => Some(AccentColor::Pink),
+            "teal" | "turkuaz" | "cyan" => Some(AccentColor::Teal),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        crate::i18n::t(match self {
+            AccentColor::Blue => "Mavi",
+            AccentColor::Purple => "Mor",
+            AccentColor::Green => "Yeşil",
+            AccentColor::Orange => "Turuncu",
+            AccentColor::Pink => "Pembe",
+            AccentColor::Teal => "Turkuaz",
+        })
+    }
+}
+
+/// Corner rounding style for covers (and other rounded artwork).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CoverCorners {
+    Sharp,
+    Standard,
+    Round,
+}
+
+impl CoverCorners {
+    pub const ALL: [CoverCorners; 3] = [
+        CoverCorners::Sharp,
+        CoverCorners::Standard,
+        CoverCorners::Round,
+    ];
+
+    pub fn code(self) -> &'static str {
+        match self {
+            CoverCorners::Sharp => "sharp",
+            CoverCorners::Standard => "standard",
+            CoverCorners::Round => "round",
+        }
+    }
+
+    pub fn from_setting(value: &str) -> Option<Self> {
+        match value.trim().to_lowercase().as_str() {
+            "sharp" | "none" | "keskin" => Some(CoverCorners::Sharp),
+            "standard" | "normal" | "standart" => Some(CoverCorners::Standard),
+            "round" | "rounded" | "yuvarlak" => Some(CoverCorners::Round),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        crate::i18n::t(match self {
+            CoverCorners::Sharp => "Keskin",
+            CoverCorners::Standard => "Standart",
+            CoverCorners::Round => "Yuvarlak",
+        })
+    }
+
+    /// Multiplier applied to every cover corner radius.
+    pub fn scale(self) -> f32 {
+        match self {
+            CoverCorners::Sharp => 0.0,
+            CoverCorners::Standard => 1.0,
+            CoverCorners::Round => 1.8,
+        }
+    }
+}
+
+/// Allowed interface scale range in percent.
+pub const MIN_UI_SCALE_PERCENT: usize = 80;
+pub const MAX_UI_SCALE_PERCENT: usize = 140;
+pub const DEFAULT_UI_SCALE_PERCENT: usize = 100;
+
 fn parse_bool_setting(value: &str) -> Option<bool> {
     match value.trim().to_lowercase().as_str() {
         "1" | "true" | "on" | "yes" => Some(true),
@@ -256,6 +367,14 @@ pub struct AppSettings {
     pub language: UiLanguage,
     /// Dark theme on/off (default dark).
     pub dark_theme: bool,
+    /// Accent color (default Mihon blue).
+    pub accent: AccentColor,
+    /// Use pure black surfaces in dark mode (OLED screens).
+    pub oled_black: bool,
+    /// Corner roundness for covers.
+    pub cover_corners: CoverCorners,
+    /// Whole-interface zoom in percent (80..=140, default 100).
+    pub ui_scale_percent: usize,
     /// Show NSFW sources/extensions (default true).
     pub show_nsfw: bool,
     /// Reader mode last chosen in the reader toolbar.
@@ -276,6 +395,10 @@ impl Default for AppSettings {
         Self {
             language: UiLanguage::Turkish,
             dark_theme: true,
+            accent: AccentColor::Blue,
+            oled_black: false,
+            cover_corners: CoverCorners::Standard,
+            ui_scale_percent: DEFAULT_UI_SCALE_PERCENT,
             show_nsfw: true,
             reader_mode: ReaderModeSetting::Ltr,
             fit_width: false,
@@ -330,6 +453,31 @@ impl AppSettings {
                     "dark" => settings.dark_theme = true,
                     "light" => settings.dark_theme = false,
                     _ => {}
+                }
+                continue;
+            }
+            if key == "accent" {
+                if let Some(accent) = AccentColor::from_setting(value) {
+                    settings.accent = accent;
+                }
+                continue;
+            }
+            if key == "oled_black" {
+                if let Some(oled) = parse_bool_setting(value) {
+                    settings.oled_black = oled;
+                }
+                continue;
+            }
+            if key == "cover_corners" {
+                if let Some(corners) = CoverCorners::from_setting(value) {
+                    settings.cover_corners = corners;
+                }
+                continue;
+            }
+            if key == "ui_scale" {
+                if let Ok(scale) = value.trim().parse::<usize>() {
+                    settings.ui_scale_percent =
+                        scale.clamp(MIN_UI_SCALE_PERCENT, MAX_UI_SCALE_PERCENT);
                 }
                 continue;
             }
@@ -400,6 +548,17 @@ impl AppSettings {
             "theme={}\n",
             if self.dark_theme { "dark" } else { "light" }
         ));
+        out.push_str(&format!("accent={}\n", self.accent.code()));
+        out.push_str(&format!(
+            "oled_black={}\n",
+            if self.oled_black { 1 } else { 0 }
+        ));
+        out.push_str(&format!("cover_corners={}\n", self.cover_corners.code()));
+        out.push_str(&format!(
+            "ui_scale={}\n",
+            self.ui_scale_percent
+                .clamp(MIN_UI_SCALE_PERCENT, MAX_UI_SCALE_PERCENT)
+        ));
         out.push_str(&format!(
             "show_nsfw={}\n",
             if self.show_nsfw { 1 } else { 0 }
@@ -454,6 +613,10 @@ mod tests {
         assert_eq!(settings.language, UiLanguage::Turkish);
         settings.language = UiLanguage::English;
         settings.dark_theme = false;
+        settings.accent = AccentColor::Purple;
+        settings.oled_black = true;
+        settings.cover_corners = CoverCorners::Round;
+        settings.ui_scale_percent = 115;
         settings.show_nsfw = false;
         settings.reader_mode = ReaderModeSetting::Webtoon;
         settings.fit_width = true;
@@ -481,6 +644,24 @@ mod tests {
         assert_eq!(loaded.download_connections, 16);
         assert_eq!(loaded.download_concurrency, 4);
         assert_eq!(loaded.language, UiLanguage::English);
+        assert_eq!(loaded.accent, AccentColor::Purple);
+        assert!(loaded.oled_black);
+        assert_eq!(loaded.cover_corners, CoverCorners::Round);
+        assert_eq!(loaded.ui_scale_percent, 115);
+        let look = AppSettings::from_text(
+            "accent=teal\noled_black=1\ncover_corners=sharp\nui_scale=150\n",
+        );
+        assert_eq!(look.accent, AccentColor::Teal);
+        assert!(look.oled_black);
+        assert_eq!(look.cover_corners, CoverCorners::Sharp);
+        assert_eq!(look.ui_scale_percent, MAX_UI_SCALE_PERCENT);
+        let bad_look = AppSettings::from_text(
+            "accent=chartreuse\ncover_corners=pillow\nui_scale=10\n",
+        );
+        assert_eq!(bad_look.accent, AccentColor::Blue);
+        assert_eq!(bad_look.cover_corners, CoverCorners::Standard);
+        assert_eq!(bad_look.ui_scale_percent, MIN_UI_SCALE_PERCENT);
+        assert!(!bad_look.oled_black);
         assert_eq!(AppSettings::from_text("language=tr\n").language, UiLanguage::Turkish);
         assert_eq!(AppSettings::from_text("language=EN\n").language, UiLanguage::English);
         assert_eq!(AppSettings::from_text("language=xx\n").language, UiLanguage::Turkish);

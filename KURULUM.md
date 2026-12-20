@@ -44,10 +44,34 @@ Ayrıntılı İngilizce kurulum: `KURULUM.en.md`.
 5. Dilerseniz depo eklemeden de yerel manga klasörlerinizi kütüphaneye ekleyebilirsiniz:
    `mihon-rs.exe "C:\path\to\library"`.
 
+## Yerel manga ekleme / Adding local manga
+
+**Desteklenen biçimler:** resim klasörleri, **CBZ/ZIP, CBR/RAR, CB7/7Z, CBT/TAR, EPUB** ve tek resim
+dosyaları (JPG/JPEG, PNG, WebP, GIF, BMP, TIFF, ICO, TGA, QOI, PNM). Bir CBZ/CBR/CB7/CBT/EPUB dosyası
+tek başına manga olarak açılabilir; bir manga klasörünün içine konursa o klasörün bir bölümü olur.
+
+- **Kütüphane** ekranındaki **+** düğmesiyle dosya, klasör simgesiyle klasör seçin; **Seçilen dosyayı
+  ekle** / **Seçili klasörü ekle** düğmesine basın. Klasör seçicide **Bu klasörü ekle** o an gezindiğiniz
+  klasörü ekler.
+- Dosya veya klasörleri dosya yöneticinizden uygulama penceresine **sürükleyip bırakın**.
+- Manga klasörlerini/arşivlerini `library/` klasörüne koyun veya komut satırından yol verin:
+  `mihon-rs.exe "D:\Manga\One Piece.cbz" "D:\Manga"` / `./mihon-rs "/path/manga.cbz" "/path/manga"`.
+- Eklenen kaynaklar kullanıcı veri klasöründeki `local_paths.tsv` dosyasında saklanır; **Ayarlar →
+  Kitaplık → Eklenen yerel kaynaklar** bölümünden kaldırılabilir. Kapaklar kapak dosyasından ya da ilk
+  sayfadan otomatik çıkarılır. Tek bir mangayı diskten silmeden listeden gizlemek için detay sayfasındaki
+  **Kütüphaneden sil** seçeneğini kullanın.
+
+## Görünüm / Appearance
+
+**Daha Fazla → Ayarlar → Görünüm** bölümünden koyu/açık tema, **vurgu rengi** (mavi, mor, yeşil, turuncu,
+pembe, turkuaz), **OLED siyah arka plan**, kapaklar için **köşe yuvarlaklığı** (keskin, standart, yuvarlak)
+ve **arayüz ölçeği** (%90–130) değiştirilebilir. **Görünüm varsayılanlarına dön** yalnızca görünüm
+ayarlarını sıfırlar; kütüphane ve uzantılar etkilenmez.
+
 ## Verileriniz / Your data
 
 - Kütüphane, ayarlar, okuma ilerlemesi, indirilen bölümler ve eklentiler kullanıcı profilinde tutulur:
-  `%LOCALAPPDATA%\mihon-rs`
+  `%LOCALAPPDATA%\mihon-rs` (Linux'ta `~/.local/share/mihon-rs` veya `$XDG_DATA_HOME/mihon-rs`).
 - Programı silmek için uygulamayı kapatıp bu klasörü ve uygulama klasörünü silebilirsiniz.
 - İndirilen bölümler `%LOCALAPPDATA%\mihon-rs\downloads` altında CBZ olarak saklanır.
 - Yedek almak için uygulamayı kapatıp `%LOCALAPPDATA%\mihon-rs` klasörünü kopyalamanız yeterlidir.

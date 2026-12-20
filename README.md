@@ -8,15 +8,15 @@ recognition, reader and Android extension workflow, built with Rust and egui.
 ### Download & run
 
 **Windows x64** (Windows 10/11):
-1. Download `mihon-rs-windows-x64-0.1.0.zip` from [Releases](https://github.com/vvuqar2003-source/mihon-rs/releases).
+1. Download `mihon-rs-windows-x64-0.2.0.zip` from [Releases](https://github.com/vvuqar2003-source/mihon-rs/releases).
 2. Extract the **whole** ZIP (`mihon-rs.exe`, `run.cmd`, `bridge/`, `library/` together) and run `run.cmd`.
    If SmartScreen warns, choose **More info → Run anyway** (unsigned build).
 
 **Linux x64** (Ubuntu 20.04+/Debian 11+ or similar desktop):
-1. Download `mihon-rs-linux-x64-0.1.0.tar.gz` from [Releases](https://github.com/vvuqar2003-source/mihon-rs/releases).
+1. Download `mihon-rs-linux-x64-0.2.0.tar.gz` from [Releases](https://github.com/vvuqar2003-source/mihon-rs/releases).
 2. Extract and run:
    ```bash
-   tar -xzf mihon-rs-linux-x64-0.1.0.tar.gz
+   tar -xzf mihon-rs-linux-x64-0.2.0.tar.gz
    cd mihon-rs-linux-x64
    chmod +x run.sh mihon-rs bridge/jre/bin/java
    ./run.sh
@@ -33,25 +33,30 @@ Edge, Chrome, Chromium or Brave must be installed (launched hidden/off-screen on
 - To add extensions: **Browse → Extensions** (top-right icon) → paste a repository URL and click
   **Add repository**. Example Keiyoushi URL:
   `https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.json`
-- Local manga: pass a folder (`mihon-rs.exe "D:\Manga"` / `./mihon-rs "/path/to/manga"`) or put manga
-  folders/CBZ files in `library/`.
+- Local manga: open **Library → +** (file) or the folder button, drag and drop files/folders onto the
+  window, pass paths (`mihon-rs.exe "D:\Manga\One Piece.cbz"` / `./mihon-rs "/path/manga"`), or put
+  manga folders/CBZ files in `library/`. Supported: folders of images, **CBZ/ZIP, CBR/RAR, CB7/7Z,
+  CBT/TAR, EPUB** and single image files (JPG, PNG, WebP, GIF, BMP, TIFF, ICO, TGA, QOI, PNM).
+  Added files/folders are remembered and appear in the Library with automatically extracted covers.
 - User data: `%LOCALAPPDATA%\mihon-rs` on Windows; `~/.local/share/mihon-rs` (or `$XDG_DATA_HOME/mihon-rs`) on Linux.
 
 ### Features
 
-- Local folders + CBZ/ZIP chapters with Mihon-style chapter recognition.
+- Local folders, CBZ/ZIP, CBR/RAR, CB7/7Z, CBT/TAR, EPUB and image files with Mihon-style chapter recognition.
+- Appearance settings: dark/light theme, **accent colors** (blue, purple, green, orange, pink, teal),
+  **OLED black** mode, **cover corner rounding** and **interface scale** (90–130%).
 - Android APK/JAR extensions via embedded Suwayomi/AndroidCompat bridge and bundled JRE (Windows and Linux).
 - Browse/search across sources, catalog install/update/remove, cached extension icons and cover fallbacks.
 - LTR, RTL and continuous Webtoon reader; zoom, fit width, keyboard shortcuts, reading progress.
 - Online update tracking with badges, parallel chapter downloads with segmented HTTP Range resume.
-- Turkish/English UI, dark/light themes, persistent reader/download/sort settings.
+- Turkish/English UI, persistent reader/download/sort settings.
 
 ### Build from source
 
 Requires Rust (`rustup`), the `bridge/` runtime (JRE + `Suwayomi-Server` JAR + compiled bridge classes;
 included in the release archives, excluded from Git) and Java 17+ to compile the bridge.
 
-- **Windows:** `cargo build --release`, `.\test.cmd`, `.\package_release.ps1 -Version 0.1.0` (ZIP + SHA-256).
+- **Windows:** `cargo build --release`, `.\test.cmd`, `.\package_release.ps1 -Version 0.2.0` (ZIP + SHA-256).
 - **Linux:** run `bridge/build_bridge.sh` and `bridge/build_suwayomi.sh`, then `cargo build --release --locked`;
   the packaging steps are in `packaging/linux-release.yml` (move it to `.github/workflows/` to run it in CI).
 - **Cross-compiling from Windows to Linux:** `cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.31`
@@ -77,15 +82,15 @@ egui ile yazılmış Windows ve Linux masaüstü portudur.
 ### İndirme ve çalıştırma
 
 **Windows x64** (Windows 10/11):
-1. [Releases](https://github.com/vvuqar2003-source/mihon-rs/releases) sayfasından `mihon-rs-windows-x64-0.1.0.zip` indir.
+1. [Releases](https://github.com/vvuqar2003-source/mihon-rs/releases) sayfasından `mihon-rs-windows-x64-0.2.0.zip` indir.
 2. ZIP'i **tamamen** bir klasöre çıkar (`mihon-rs.exe`, `run.cmd`, `bridge/`, `library/` birlikte kalsın) ve
    `run.cmd` dosyasını çalıştır. SmartScreen uyarısında **Daha fazla bilgi → Yine de çalıştır** seç.
 
 **Linux x64** (Ubuntu 20.04+/Debian 11+ veya benzeri masaüstü):
-1. [Releases](https://github.com/vvuqar2003-source/mihon-rs/releases) sayfasından `mihon-rs-linux-x64-0.1.0.tar.gz` indir.
+1. [Releases](https://github.com/vvuqar2003-source/mihon-rs/releases) sayfasından `mihon-rs-linux-x64-0.2.0.tar.gz` indir.
 2. Çıkar ve çalıştır:
    ```bash
-   tar -xzf mihon-rs-linux-x64-0.1.0.tar.gz
+   tar -xzf mihon-rs-linux-x64-0.2.0.tar.gz
    cd mihon-rs-linux-x64
    chmod +x run.sh mihon-rs bridge/jre/bin/java
    ./run.sh
@@ -102,26 +107,31 @@ kurulu olmalıdır (gerektiğinde görünmez/ekran dışı açılır).
 - Eklenti eklemek için: **Göz At → Extensions** (sağ üst simge) → depo adresini yazıp **Add repository**
   düğmesine bas. Örnek Keiyoushi adresi:
   `https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.json`
-- Yerel manga için klasör yolu ver (`mihon-rs.exe "D:\Manga"` / `./mihon-rs "/path/to/manga"`) veya manga
-  klasörlerini/CBZ dosyalarını `library/` içine koy.
+- Yerel manga için **Kütüphane → +** (dosya) veya klasör düğmesini kullan, dosya/klasörleri pencereye
+  sürükleyip bırak, yol ver (`mihon-rs.exe "D:\Manga\One Piece.cbz"` / `./mihon-rs "/path/manga"`) ya da
+  manga klasörlerini/CBZ dosyalarını `library/` içine koy. Desteklenenler: resim klasörleri,
+  **CBZ/ZIP, CBR/RAR, CB7/7Z, CBT/TAR, EPUB** ve tek resim dosyaları (JPG, PNG, WebP, GIF, BMP, TIFF,
+  ICO, TGA, QOI, PNM). Eklenen dosya/klasörler hatırlanır ve kapakları otomatik çıkarılarak kütüphanede görünür.
 - Kullanıcı verileri: Windows'ta `%LOCALAPPDATA%\mihon-rs`; Linux'ta `~/.local/share/mihon-rs`
   (veya `$XDG_DATA_HOME/mihon-rs`).
 
 ### Özellikler
 
-- Klasör ve CBZ/ZIP bölümleri, Mihon tarzı bölüm tanıma.
+- Klasörler, CBZ/ZIP, CBR/RAR, CB7/7Z, CBT/TAR, EPUB ve resim dosyaları; Mihon tarzı bölüm tanıma.
+- Görünüm ayarları: koyu/açık tema, **vurgu renkleri** (mavi, mor, yeşil, turuncu, pembe, turkuaz),
+  **OLED siyah** modu, **kapak köşe yuvarlaklığı** ve **arayüz ölçeği** (%90–130).
 - Gömülü Suwayomi/AndroidCompat köprüsü ve JRE ile Android APK/JAR eklentileri (Windows ve Linux).
 - Kaynaklarda arama, katalogdan kurulum/güncelleme/kaldırma, önbellekli eklenti ikonları ve kapak yedekleri.
 - LTR, RTL ve kesintisiz Webtoon okuyucu; yakınlaştırma, genişliğe sığdırma, klavye kısayolları, okuma ilerlemesi.
 - Güncelleme takibi ve rozetler, paralel bölüm indirme, parçalı HTTP Range ile kaldığı yerden devam.
-- Türkçe/İngilizce arayüz, koyu/açık tema, kalıcı okuyucu/indirme/sıralama ayarları.
+- Türkçe/İngilizce arayüz, kalıcı okuyucu/indirme/sıralama ayarları.
 
 ### Kaynaktan derleme
 
 Rust (`rustup`), `bridge/` çalışma zamanı (JRE + `Suwayomi-Server` JAR'ı + derlenmiş köprü sınıfları;
 Release arşivlerinde gelir, Git deposunda yer almaz) ve köprüyü derlemek için Java 17+ gerekir.
 
-- **Windows:** `cargo build --release`, `.\test.cmd`, `.\package_release.ps1 -Version 0.1.0` (ZIP + SHA-256).
+- **Windows:** `cargo build --release`, `.\test.cmd`, `.\package_release.ps1 -Version 0.2.0` (ZIP + SHA-256).
 - **Linux:** `bridge/build_bridge.sh` ve `bridge/build_suwayomi.sh` çalıştır, ardından `cargo build --release --locked`;
   paketleme adımları `packaging/linux-release.yml` içindedir (CI'da çalıştırmak için `.github/workflows/` altına taşı).
 - **Windows'tan Linux'a çapraz derleme:** `cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.31`

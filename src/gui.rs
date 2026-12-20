@@ -12,7 +12,7 @@ use crate::ui_theme::{self, ButtonKind, Icon, Palette};
 use eframe::egui;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
@@ -62,6 +62,11 @@ fn trim_own_working_set() {
 }
 
 pub fn run(library: PathBuf) -> Result<(), String> {
+    run_with_local(library, Vec::new())
+}
+
+/// Opens the GUI and adds `initial_local` files/folders to the user's local sources.
+pub fn run_with_local(library: PathBuf, initial_local: Vec<PathBuf>) -> Result<(), String> {
     touch_ui_activity();
     #[cfg(windows)]
     thread::spawn(|| loop {
@@ -93,7 +98,7 @@ pub fn run(library: PathBuf) -> Result<(), String> {
     eframe::run_native(
         "mihon-rs",
         options,
-        Box::new(move |cc| Ok(Box::new(ReaderApp::new(cc, library)))),
+        Box::new(move |cc| Ok(Box::new(ReaderApp::new(cc, library, initial_local)))),
     )
     .map_err(|e| format!("window error: {e}"))
 }
@@ -453,6 +458,286 @@ fn save_hidden_local(hidden: &HashSet<String>) {
     let _ = fs::write(path, out);
 }
 
+fn local_paths_file() -> Option<PathBuf> {
+    progress_path().map(|path| path.with_file_name("local_paths.tsv"))
+}
+
+fn load_local_paths() -> Vec<PathBuf> {
+    let Some(path) = local_paths_file() else {
+        return Vec::new();
+    };
+    let Ok(text) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let mut out: Vec<PathBuf> = Vec::new();
+    for line in text.lines() {
+        let raw = line.trim_end_matches('\r').trim();
+        if raw.is_empty() {
+            continue;
+        }
+        let path = PathBuf::from(raw);
+        if !out.iter().any(|existing| same_user_path(existing, &path)) {
+            out.push(path);
+        }
+    }
+    out
+}
+
+fn save_local_paths(paths: &[PathBuf]) {
+    let Some(path) = local_paths_file() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let mut out = String::new();
+    for path in paths {
+        out.push_str(&path.to_string_lossy().replace(['\t', '\n', '\r'], " "));
+        out.push('\n');
+    }
+    let _ = fs::write(path, out);
+}
+
+/// Absolute, canonical path for user-added files/folders (strips the Windows `\\?\` prefix).
+fn normalize_user_path(path: &Path) -> PathBuf {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    };
+    let canonical = fs::canonicalize(&absolute).unwrap_or(absolute);
+    #[cfg(windows)]
+    {
+        let text = canonical.to_string_lossy();
+        if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = text.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
+    }
+    canonical
+}
+
+fn same_user_path(a: &Path, b: &Path) -> bool {
+    let na = normalize_user_path(a);
+    let nb = normalize_user_path(b);
+    #[cfg(windows)]
+    {
+        na.to_string_lossy().to_lowercase() == nb.to_string_lossy().to_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        na == nb
+    }
+}
+
+fn home_dir() -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(profile) = std::env::var_os("USERPROFILE") {
+            if !profile.is_empty() {
+                return PathBuf::from(profile);
+            }
+        }
+        if let (Some(drive), Some(path)) =
+            (std::env::var_os("HOMEDRIVE"), std::env::var_os("HOMEPATH"))
+        {
+            let mut home = PathBuf::from(drive);
+            home.push(path);
+            return home;
+        }
+    }
+    std::env::var_os("HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// Reads a localized XDG user folder (Desktop/Documents/Download) on Linux desktops.
+#[cfg(not(windows))]
+fn xdg_user_dir(key: &str) -> Option<PathBuf> {
+    let home = home_dir();
+    let text = fs::read_to_string(home.join(".config/user-dirs.dirs")).ok()?;
+    for line in text.lines() {
+        let line = line.trim();
+        let Some(rest) = line.strip_prefix(&format!("{key}=")) else {
+            continue;
+        };
+        let value = rest.trim().trim_matches('"');
+        let path = if let Some(relative) = value.strip_prefix("$HOME/") {
+            home.join(relative)
+        } else if value == "$HOME" {
+            home.clone()
+        } else {
+            PathBuf::from(value)
+        };
+        if path.is_dir() {
+            return Some(path);
+        }
+    }
+    None
+}
+
+fn local_shortcuts(library: &Path) -> Vec<(String, PathBuf)> {
+    let home = home_dir();
+    let mut out: Vec<(String, PathBuf)> = Vec::new();
+    let push = |out: &mut Vec<(String, PathBuf)>, label: String, path: PathBuf| {
+        if path.is_dir() && !out.iter().any(|(_, existing)| *existing == path) {
+            out.push((label, path));
+        }
+    };
+    push(&mut out, crate::i18n::t("Ana dizin").to_string(), home.clone());
+    #[cfg(not(windows))]
+    {
+        let desktop = xdg_user_dir("XDG_DESKTOP_DIR").unwrap_or_else(|| home.join("Desktop"));
+        push(&mut out, crate::i18n::t("Masaüstü").to_string(), desktop);
+        let documents =
+            xdg_user_dir("XDG_DOCUMENTS_DIR").unwrap_or_else(|| home.join("Documents"));
+        push(&mut out, crate::i18n::t("Belgeler").to_string(), documents);
+        let downloads =
+            xdg_user_dir("XDG_DOWNLOAD_DIR").unwrap_or_else(|| home.join("Downloads"));
+        push(
+            &mut out,
+            crate::i18n::t("İndirilenler").to_string(),
+            downloads,
+        );
+    }
+    #[cfg(windows)]
+    {
+        push(
+            &mut out,
+            crate::i18n::t("Masaüstü").to_string(),
+            home.join("Desktop"),
+        );
+        push(
+            &mut out,
+            crate::i18n::t("Belgeler").to_string(),
+            home.join("Documents"),
+        );
+        push(
+            &mut out,
+            crate::i18n::t("İndirilenler").to_string(),
+            home.join("Downloads"),
+        );
+    }
+    push(
+        &mut out,
+        crate::i18n::t("Kitaplık klasörü").to_string(),
+        library.to_path_buf(),
+    );
+    out
+}
+
+fn system_roots() -> Vec<(String, PathBuf)> {
+    let mut roots = Vec::new();
+    #[cfg(windows)]
+    {
+        for letter in b'A'..=b'Z' {
+            let label = format!("{}:", letter as char);
+            let path = PathBuf::from(format!("{label}\\"));
+            if path.exists() {
+                roots.push((label, path));
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        roots.push(("/".to_string(), PathBuf::from("/")));
+        if let Some(user) = std::env::var_os("USER") {
+            let media = PathBuf::from("/media").join(&user);
+            if media.is_dir() {
+                roots.push((media.display().to_string(), media));
+            }
+            let run_media = PathBuf::from("/run/media").join(&user);
+            if run_media.is_dir() {
+                roots.push((run_media.display().to_string(), run_media));
+            }
+        }
+        let mnt = PathBuf::from("/mnt");
+        if mnt.is_dir() {
+            roots.push(("/mnt".to_string(), mnt));
+        }
+    }
+    roots
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LocalPickerMode {
+    File,
+    Folder,
+}
+
+struct LocalPicker {
+    mode: LocalPickerMode,
+    dir: PathBuf,
+    selected: Option<PathBuf>,
+    path_edit: String,
+    error: Option<String>,
+    shortcuts: Vec<(String, PathBuf)>,
+    roots: Vec<(String, PathBuf)>,
+}
+
+impl LocalPicker {
+    fn new(mode: LocalPickerMode, start: PathBuf, library: &Path) -> Self {
+        let dir = if start.is_dir() {
+            start
+        } else {
+            let home = home_dir();
+            if home.is_dir() {
+                home
+            } else {
+                library.to_path_buf()
+            }
+        };
+        Self {
+            mode,
+            path_edit: dir.to_string_lossy().into_owned(),
+            selected: (mode == LocalPickerMode::Folder).then(|| dir.clone()),
+            dir,
+            error: None,
+            shortcuts: local_shortcuts(library),
+            roots: system_roots(),
+        }
+    }
+
+    fn navigate(&mut self, dir: PathBuf) {
+        if !dir.is_dir() {
+            self.error = Some(crate::trf!(
+                "Klasör bulunamadı: {}",
+                "Folder not found: {}",
+                dir.display()
+            ));
+            return;
+        }
+        self.dir = dir;
+        self.path_edit = self.dir.to_string_lossy().into_owned();
+        self.selected = if self.mode == LocalPickerMode::Folder {
+            Some(self.dir.clone())
+        } else {
+            None
+        };
+        self.error = None;
+    }
+}
+
+fn chapter_kind_hint(path: &Path) -> &'static str {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("cbz") | Some("zip") => "ZIP/CBZ",
+        Some("cbr") | Some("rar") => "RAR/CBR",
+        Some("cb7") | Some("7z") => "7Z/CB7",
+        Some("cbt") | Some("tar") => "TAR/CBT",
+        Some("epub") => "EPUB",
+        _ => crate::i18n::t("Resim"),
+    }
+}
+
 /// Chapter index a batch download starts from: right after the last completed chapter in reading
 /// order, or 0 when nothing was finished yet. A chapter counts as finished when its saved page is
 /// the last page. If every chapter is already finished, start over from the first chapter.
@@ -787,6 +1072,10 @@ enum ExtMsg {
 
 struct ReaderApp {
     library: PathBuf,
+    /// User-added local manga files/folders (persisted in `local_paths.tsv`).
+    local_paths: Vec<PathBuf>,
+    /// In-app file/folder picker for adding local manga.
+    local_picker: Option<LocalPicker>,
     mangas: Vec<MangaUi>,
     selected_manga: Option<usize>,
     selected_chapter: Option<usize>,
@@ -905,13 +1194,16 @@ struct ReaderApp {
 }
 
 impl ReaderApp {
-    fn new(cc: &eframe::CreationContext<'_>, library: PathBuf) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, library: PathBuf, initial_local: Vec<PathBuf>) -> Self {
         ui_theme::install_fonts(&cc.egui_ctx);
         let settings_loaded = AppSettings::load();
         crate::i18n::set_language(settings_loaded.language);
         let saved_dark = settings_loaded.dark_theme;
         let saved_nsfw = settings_loaded.show_nsfw;
         let saved_fit = settings_loaded.fit_width;
+        ui_theme::set_cover_corner_scale(settings_loaded.cover_corners.scale());
+        cc.egui_ctx
+            .set_zoom_factor(settings_loaded.ui_scale_percent as f32 / 100.0);
         let saved_mode = match settings_loaded.reader_mode {
             settings::ReaderModeSetting::Ltr => ReadingMode::Ltr,
             settings::ReaderModeSetting::Rtl => ReadingMode::Rtl,
@@ -922,12 +1214,34 @@ impl ReaderApp {
             settings::LibrarySortSetting::Chapters => LibrarySort::Chapters,
             settings::LibrarySortSetting::Recent => LibrarySort::Recent,
         };
-        let palette = if saved_dark {
-            Palette::mihon_dark()
-        } else {
-            Palette::mihon_light()
-        };
+        let palette = Palette::for_theme(
+            saved_dark,
+            settings_loaded.accent,
+            settings_loaded.oled_black,
+        );
         ui_theme::apply_visuals(&cc.egui_ctx, &palette);
+
+        let mut local_paths = load_local_paths();
+        let mut local_paths_changed = false;
+        for raw in initial_local {
+            if !raw.exists() {
+                continue;
+            }
+            if raw.is_file() && !local::is_supported_local_file(&raw) {
+                continue;
+            }
+            let path = normalize_user_path(&raw);
+            if same_user_path(&path, &library)
+                || local_paths.iter().any(|existing| same_user_path(existing, &path))
+            {
+                continue;
+            }
+            local_paths.push(path);
+            local_paths_changed = true;
+        }
+        if local_paths_changed {
+            save_local_paths(&local_paths);
+        }
 
         let (ext_tx, ext_rx) = mpsc::channel();
         let download_root = downloads::downloads_root();
@@ -956,6 +1270,8 @@ impl ReaderApp {
         }
         let mut app = Self {
             library,
+            local_paths,
+            local_picker: None,
             mangas: Vec::new(),
             selected_manga: None,
             selected_chapter: None,
@@ -1070,6 +1386,18 @@ impl ReaderApp {
         };
         app.reload_library();
         app.rebuild_online_sources();
+        // Debug/testing hook (used by offscreen smoke tests and UI screenshots).
+        if let Ok(page) = std::env::var("MIHON_RS_TEST_PAGE") {
+            match page.as_str() {
+                "settings" => {
+                    app.tab = Tab::More;
+                    app.more_page = MorePage::Settings;
+                }
+                "picker-file" => app.open_local_picker(LocalPickerMode::File),
+                "picker-folder" => app.open_local_picker(LocalPickerMode::Folder),
+                _ => {}
+            }
+        }
         app
     }
 
@@ -1948,8 +2276,9 @@ impl ReaderApp {
 
     fn reload_library(&mut self) {
         self.mangas.clear();
-        match local::scan_library(&self.library) {
+        match local::scan_library_with_paths(&self.library, &self.local_paths) {
             Ok(mangas) => {
+                self.library_error = None;
                 for manga in mangas {
                     if self.hidden_local.contains(&manga.name) {
                         continue;
@@ -1992,6 +2321,682 @@ impl ReaderApp {
                 description: entry.description,
                 source_label: entry.source_label,
             });
+        }
+    }
+
+    fn open_local_picker(&mut self, mode: LocalPickerMode) {
+        let start = match mode {
+            LocalPickerMode::File => self
+                .local_paths
+                .iter()
+                .rev()
+                .find(|path| path.is_file())
+                .and_then(|path| path.parent().map(Path::to_path_buf))
+                .unwrap_or_else(|| self.library.clone()),
+            LocalPickerMode::Folder => home_dir(),
+        };
+        self.local_picker = Some(LocalPicker::new(mode, start, &self.library));
+    }
+
+    /// Adds local files/folders to the persisted local sources and refreshes the library.
+    fn add_local_paths(
+        &mut self,
+        ctx: &egui::Context,
+        paths: Vec<PathBuf>,
+    ) -> Result<usize, String> {
+        let mut added = 0usize;
+        let mut errors: Vec<String> = Vec::new();
+        let mut hidden_changed = false;
+        for raw in paths {
+            if !raw.exists() {
+                errors.push(crate::trf!(
+                    "Yol bulunamadı: {}",
+                    "Path not found: {}",
+                    raw.display()
+                ));
+                continue;
+            }
+            let path = normalize_user_path(&raw);
+            let valid =
+                path.is_dir() || (path.is_file() && local::is_supported_local_file(&path));
+            if !valid {
+                errors.push(crate::trf!(
+                    "Desteklenmeyen dosya türü: {}",
+                    "Unsupported file type: {}",
+                    raw.display()
+                ));
+                continue;
+            }
+            if same_user_path(&path, &self.library) {
+                errors.push(crate::i18n::t("Bu klasör zaten kitaplık klasörü.").to_string());
+                continue;
+            }
+            if !self
+                .local_paths
+                .iter()
+                .any(|existing| same_user_path(existing, &path))
+            {
+                self.local_paths.push(path.clone());
+                added += 1;
+            }
+            // Re-adding a previously hidden source makes it visible again.
+            let hidden_before = self.hidden_local.len();
+            for name in local::local_path_manga_names(&path) {
+                self.hidden_local.remove(&name);
+                let prefix = format!("{name} (");
+                let suffixed: Vec<String> = self
+                    .hidden_local
+                    .iter()
+                    .filter(|hidden| hidden.starts_with(&prefix) && hidden.ends_with(')'))
+                    .cloned()
+                    .collect();
+                for hidden in suffixed {
+                    self.hidden_local.remove(&hidden);
+                }
+            }
+            if self.hidden_local.len() != hidden_before {
+                hidden_changed = true;
+            }
+        }
+        if added > 0 {
+            save_local_paths(&self.local_paths);
+        }
+        if hidden_changed {
+            save_hidden_local(&self.hidden_local);
+        }
+        if added > 0 || hidden_changed {
+            self.reload_library();
+            ctx.request_repaint();
+        }
+        if added == 0 && !errors.is_empty() {
+            return Err(errors.join("\n"));
+        }
+        Ok(added)
+    }
+
+    fn remove_local_source(&mut self, index: usize) {
+        if index < self.local_paths.len() {
+            self.local_paths.remove(index);
+            save_local_paths(&self.local_paths);
+            self.reload_library();
+        }
+    }
+
+    fn local_picker_ui(&mut self, ctx: &egui::Context) {
+        let Some(mut picker) = self.local_picker.take() else {
+            return;
+        };
+        let pal = self.pal();
+        let mut close = false;
+        let mut navigate: Option<PathBuf> = None;
+        let mut select: Option<Option<PathBuf>> = None;
+        let mut add_path: Option<PathBuf> = None;
+        let mut new_mode: Option<LocalPickerMode> = None;
+        let mut go_requested = false;
+
+        let mut dirs: Vec<(String, PathBuf)> = Vec::new();
+        let mut files: Vec<(String, PathBuf)> = Vec::new();
+        let mut read_error: Option<String> = None;
+        match fs::read_dir(&picker.dir) {
+            Ok(entries) => {
+                for entry in entries.flatten() {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    if name.starts_with('.') || name.starts_with('$') {
+                        continue;
+                    }
+                    let path = entry.path();
+                    if path.is_dir() {
+                        dirs.push((name, path));
+                    } else if path.is_file() && local::is_supported_local_file(&path) {
+                        files.push((name, path));
+                    }
+                }
+            }
+            Err(error) => read_error = Some(error.to_string()),
+        }
+        dirs.sort_by(|a, b| local::natural_cmp(&a.0, &b.0));
+        files.sort_by(|a, b| local::natural_cmp(&a.0, &b.0));
+
+        egui::Area::new(egui::Id::new("local_picker_backdrop"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(ctx.screen_rect().min)
+            .show(ctx, |ui| {
+                let (rect, response) =
+                    ui.allocate_exact_size(ctx.screen_rect().size(), egui::Sense::click());
+                ui.painter()
+                    .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(165));
+                if response.clicked() {
+                    close = true;
+                }
+            });
+        let card_w = 660.0_f32.min(ctx.screen_rect().width() - 28.0);
+        let max_h = (ctx.screen_rect().height() - 36.0).max(380.0);
+        let list_h = (max_h - 450.0).clamp(100.0, 250.0);
+        egui::Area::new(egui::Id::new("local_picker_card"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                egui::Frame::none()
+                    .fill(pal.surface_high)
+                    .rounding(egui::Rounding::same(24.0))
+                    .stroke(egui::Stroke::new(1.0, pal.outline_variant))
+                    .shadow(egui::epaint::Shadow {
+                        offset: egui::vec2(0.0, 8.0),
+                        blur: 28.0,
+                        spread: 0.0,
+                        color: egui::Color32::from_black_alpha(150),
+                    })
+                    .inner_margin(egui::Margin::same(20.0))
+                    .show(ui, |ui| {
+                        ui.set_width(card_w - 40.0);
+                        egui::ScrollArea::vertical()
+                            .id_salt("local_picker_scroll")
+                            .max_height(max_h - 36.0)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                        ui.set_width(card_w - 58.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(crate::i18n::t("Yerel manga ekle"))
+                                    .font(ui_theme::font_bold(19.0))
+                                    .color(pal.on_surface),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui_theme::icon_button(
+                                        ui,
+                                        &pal,
+                                        Icon::Close,
+                                        crate::i18n::t("Kapat"),
+                                    )
+                                    .clicked()
+                                    {
+                                        close = true;
+                                    }
+                                },
+                            );
+                        });
+                        ui.add_space(2.0);
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(crate::i18n::t(
+                                    "Desteklenen biçimler: CBZ, CBR, CB7, CBT, ZIP, RAR, 7Z, TAR, EPUB ve resim dosyaları.",
+                                ))
+                                .font(ui_theme::font_regular(12.0))
+                                .color(pal.on_surface_variant),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            if ui_theme::chip(
+                                ui,
+                                &pal,
+                                crate::i18n::t("Dosya"),
+                                picker.mode == LocalPickerMode::File,
+                            )
+                            .clicked()
+                            {
+                                new_mode = Some(LocalPickerMode::File);
+                            }
+                            ui.add_space(2.0);
+                            if ui_theme::chip(
+                                ui,
+                                &pal,
+                                crate::i18n::t("Klasör"),
+                                picker.mode == LocalPickerMode::Folder,
+                            )
+                            .clicked()
+                            {
+                                new_mode = Some(LocalPickerMode::Folder);
+                            }
+                            ui.add_space(8.0);
+                            let hint = if picker.mode == LocalPickerMode::File {
+                                crate::i18n::t("Bir CBZ/CBR/CB7/CBT/EPUB veya resim dosyası seçin.")
+                            } else {
+                                crate::i18n::t("Bir manga klasörü ya da manga klasörlerini içeren bir üst klasör seçin.")
+                            };
+                            ui.label(
+                                egui::RichText::new(hint)
+                                    .font(ui_theme::font_regular(11.5))
+                                    .color(pal.on_surface_variant),
+                            );
+                        });
+                        ui.add_space(8.0);
+                        ui.horizontal_wrapped(|ui| {
+                            for (label, path) in picker.shortcuts.iter().chain(picker.roots.iter())
+                            {
+                                if ui_theme::m3_button(
+                                    ui,
+                                    &pal,
+                                    ButtonKind::Tonal,
+                                    label,
+                                    None,
+                                    true,
+                                )
+                                .clicked()
+                                {
+                                    navigate = Some(path.clone());
+                                }
+                                ui.add_space(4.0);
+                            }
+                        });
+                        ui.add_space(6.0);
+                        let mut go_clicked = false;
+                        ui.horizontal(|ui| {
+                            if ui_theme::icon_button(
+                                ui,
+                                &pal,
+                                Icon::Back,
+                                crate::i18n::t("Yukarı"),
+                            )
+                            .clicked()
+                            {
+                                if let Some(parent) = picker.dir.parent() {
+                                    navigate = Some(parent.to_path_buf());
+                                }
+                            }
+                            let edit_w = (ui.available_width() - 64.0).max(120.0);
+                            let response = ui.add_sized(
+                                [edit_w, 34.0],
+                                egui::TextEdit::singleline(&mut picker.path_edit)
+                                    .font(ui_theme::font_regular(13.0))
+                                    .hint_text(crate::i18n::t("Yol")),
+                            );
+                            if response.lost_focus()
+                                && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                            {
+                                go_clicked = true;
+                            }
+                            if ui_theme::m3_button(
+                                ui,
+                                &pal,
+                                ButtonKind::Tonal,
+                                crate::i18n::t("Git"),
+                                None,
+                                true,
+                            )
+                            .clicked()
+                            {
+                                go_clicked = true;
+                            }
+                        });
+                        if go_clicked {
+                            go_requested = true;
+                        }
+                        if let Some(error) = &picker.error {
+                            ui.add_space(3.0);
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(error)
+                                        .font(ui_theme::font_regular(12.0))
+                                        .color(pal.error),
+                                )
+                                .wrap(),
+                            );
+                        }
+                        ui.add_space(6.0);
+                        egui::Frame::none()
+                            .fill(pal.surface_container)
+                            .rounding(egui::Rounding::same(14.0))
+                            .inner_margin(egui::Margin::same(6.0))
+                            .show(ui, |ui| {
+                                egui::ScrollArea::vertical()
+                                    .id_salt("local_picker_list")
+                                    .max_height(list_h)
+                                    .auto_shrink([false, false])
+                                    .show(ui, |ui| {
+                                        if let Some(error) = &read_error {
+                                            ui.add_space(6.0);
+                                            ui.label(
+                                                egui::RichText::new(error)
+                                                    .font(ui_theme::font_regular(12.0))
+                                                    .color(pal.error),
+                                            );
+                                            return;
+                                        }
+                                        let mut any = false;
+                                        for (name, path) in &dirs {
+                                            any = true;
+                                            let is_selected =
+                                                picker.selected.as_deref() == Some(path.as_path());
+                                            let (rect, response) = ui.allocate_exact_size(
+                                                egui::vec2(ui.available_width(), 32.0),
+                                                egui::Sense::click(),
+                                            );
+                                            if is_selected {
+                                                ui.painter().rect_filled(
+                                                    rect,
+                                                    egui::Rounding::same(8.0),
+                                                    pal.secondary_container,
+                                                );
+                                            } else if response.hovered() {
+                                                ui.painter().rect_filled(
+                                                    rect,
+                                                    egui::Rounding::same(8.0),
+                                                    pal.surface_high,
+                                                );
+                                            }
+                                            let fg = if is_selected {
+                                                pal.on_secondary_container
+                                            } else {
+                                                pal.on_surface
+                                            };
+                                            let icon_color = if is_selected {
+                                                pal.on_secondary_container
+                                            } else {
+                                                pal.primary
+                                            };
+                                            ui_theme::paint_icon(
+                                                ui.painter(),
+                                                egui::Rect::from_center_size(
+                                                    egui::pos2(rect.left() + 19.0, rect.center().y),
+                                                    egui::vec2(18.0, 18.0),
+                                                ),
+                                                Icon::Folder,
+                                                icon_color,
+                                                1.7,
+                                            );
+                                            let font = ui_theme::font_medium(13.5);
+                                            let label = ui_theme::ellipsize(
+                                                ui.ctx(),
+                                                name,
+                                                &font,
+                                                (rect.width() - 48.0).max(40.0),
+                                            );
+                                            ui.painter().text(
+                                                egui::pos2(rect.left() + 36.0, rect.center().y),
+                                                egui::Align2::LEFT_CENTER,
+                                                label,
+                                                font,
+                                                fg,
+                                            );
+                                            if response.hovered() {
+                                                ui.ctx().set_cursor_icon(
+                                                    egui::CursorIcon::PointingHand,
+                                                );
+                                            }
+                                            if picker.mode == LocalPickerMode::File {
+                                                if response.clicked() {
+                                                    navigate = Some(path.clone());
+                                                }
+                                            } else if response.double_clicked() {
+                                                navigate = Some(path.clone());
+                                            } else if response.clicked() {
+                                                select = Some(Some(path.clone()));
+                                            }
+                                        }
+                                        if picker.mode == LocalPickerMode::File {
+                                            for (name, path) in &files {
+                                                any = true;
+                                                let is_selected = picker.selected.as_deref()
+                                                    == Some(path.as_path());
+                                                let (rect, response) = ui.allocate_exact_size(
+                                                    egui::vec2(ui.available_width(), 32.0),
+                                                    egui::Sense::click(),
+                                                );
+                                                if is_selected {
+                                                    ui.painter().rect_filled(
+                                                        rect,
+                                                        egui::Rounding::same(8.0),
+                                                        pal.secondary_container,
+                                                    );
+                                                } else if response.hovered() {
+                                                    ui.painter().rect_filled(
+                                                        rect,
+                                                        egui::Rounding::same(8.0),
+                                                        pal.surface_high,
+                                                    );
+                                                }
+                                                let fg = if is_selected {
+                                                    pal.on_secondary_container
+                                                } else {
+                                                    pal.on_surface
+                                                };
+                                                let icon_color = if is_selected {
+                                                    pal.on_secondary_container
+                                                } else {
+                                                    pal.on_surface_variant
+                                                };
+                                                ui_theme::paint_icon(
+                                                    ui.painter(),
+                                                    egui::Rect::from_center_size(
+                                                        egui::pos2(
+                                                            rect.left() + 19.0,
+                                                            rect.center().y,
+                                                        ),
+                                                        egui::vec2(18.0, 18.0),
+                                                    ),
+                                                    Icon::File,
+                                                    icon_color,
+                                                    1.7,
+                                                );
+                                                let kind_note = chapter_kind_hint(path);
+                                                let label_font = ui_theme::font_medium(13.5);
+                                                let note_font = ui_theme::font_regular(10.5);
+                                                let label = ui_theme::ellipsize(
+                                                    ui.ctx(),
+                                                    name,
+                                                    &label_font,
+                                                    (rect.width() - 130.0).max(40.0),
+                                                );
+                                                ui.painter().text(
+                                                    egui::pos2(
+                                                        rect.left() + 36.0,
+                                                        rect.center().y,
+                                                    ),
+                                                    egui::Align2::LEFT_CENTER,
+                                                    label,
+                                                    label_font,
+                                                    fg,
+                                                );
+                                                let note_w = ui.ctx().fonts(|fonts| {
+                                                    fonts
+                                                        .layout_no_wrap(
+                                                            kind_note.to_string(),
+                                                            note_font.clone(),
+                                                            fg,
+                                                        )
+                                                        .size()
+                                                        .x
+                                                });
+                                                ui.painter().text(
+                                                    egui::pos2(
+                                                        rect.right() - 10.0 - note_w,
+                                                        rect.center().y,
+                                                    ),
+                                                    egui::Align2::LEFT_CENTER,
+                                                    kind_note,
+                                                    note_font,
+                                                    pal.on_surface_variant,
+                                                );
+                                                if response.hovered() {
+                                                    ui.ctx().set_cursor_icon(
+                                                        egui::CursorIcon::PointingHand,
+                                                    );
+                                                }
+                                                if response.double_clicked() {
+                                                    select = Some(Some(path.clone()));
+                                                    add_path = Some(path.clone());
+                                                } else if response.clicked() {
+                                                    select = Some(Some(path.clone()));
+                                                }
+                                            }
+                                        }
+                                        if !any {
+                                            ui.add_space(14.0);
+                                            ui.vertical_centered(|ui| {
+                                                let empty_text = if picker.mode
+                                                    == LocalPickerMode::File
+                                                {
+                                                    crate::i18n::t(
+                                                        "Bu klasörde desteklenen dosya yok.",
+                                                    )
+                                                } else {
+                                                    crate::i18n::t("Klasör boş.")
+                                                };
+                                                ui.label(
+                                                    egui::RichText::new(empty_text)
+                                                        .font(ui_theme::font_regular(12.5))
+                                                        .color(pal.on_surface_variant),
+                                                );
+                                            });
+                                            ui.add_space(14.0);
+                                        }
+                                    });
+                            });
+                        ui.add_space(8.0);
+                        let choice = picker.selected.clone();
+                        let choice_ok = match picker.mode {
+                            LocalPickerMode::File => choice.as_ref().is_some_and(|path| {
+                                path.is_file() && local::is_supported_local_file(path)
+                            }),
+                            LocalPickerMode::Folder => {
+                                choice.as_ref().is_some_and(|path| path.is_dir())
+                            }
+                        };
+                        let choice_text = choice
+                            .as_ref()
+                            .map(|path| path.display().to_string())
+                            .unwrap_or_else(|| "—".to_string());
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(crate::trf!(
+                                    "Seçili: {choice_text}",
+                                    "Selected: {choice_text}"
+                                ))
+                                .font(ui_theme::font_regular(12.0))
+                                .color(pal.on_surface_variant),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            let add_label = if picker.mode == LocalPickerMode::File {
+                                crate::i18n::t("Seçilen dosyayı ekle")
+                            } else {
+                                crate::i18n::t("Seçili klasörü ekle")
+                            };
+                            if ui_theme::m3_button(
+                                ui,
+                                &pal,
+                                ButtonKind::Filled,
+                                add_label,
+                                Some(Icon::Plus),
+                                choice_ok,
+                            )
+                            .clicked()
+                            {
+                                if let Some(path) = choice.clone() {
+                                    add_path = Some(path);
+                                }
+                            }
+                            ui.add_space(4.0);
+                            if ui_theme::m3_button(
+                                ui,
+                                &pal,
+                                ButtonKind::Tonal,
+                                crate::i18n::t("Vazgeç"),
+                                None,
+                                true,
+                            )
+                            .clicked()
+                            {
+                                close = true;
+                            }
+                            if picker.mode == LocalPickerMode::Folder {
+                                ui.add_space(4.0);
+                                if ui_theme::m3_button(
+                                    ui,
+                                    &pal,
+                                    ButtonKind::Text,
+                                    crate::i18n::t("Bu klasörü ekle"),
+                                    Some(Icon::Folder),
+                                    true,
+                                )
+                                .clicked()
+                                {
+                                    add_path = Some(picker.dir.clone());
+                                }
+                            }
+                        });
+                        ui.add_space(4.0);
+                        ui.label(
+                            egui::RichText::new(crate::i18n::t(
+                                "Dosyaları buraya sürükleyip bırakabilirsiniz.",
+                            ))
+                            .font(ui_theme::font_regular(11.0))
+                            .color(pal.on_surface_variant),
+                        );
+                            });
+                    });
+            });
+
+        if let Some(mode) = new_mode {
+            if picker.mode != mode {
+                picker.mode = mode;
+                picker.error = None;
+                match mode {
+                    LocalPickerMode::File => {
+                        if picker.selected.as_ref().is_some_and(|path| path.is_dir()) {
+                            picker.selected = None;
+                        }
+                    }
+                    LocalPickerMode::Folder => {
+                        picker.selected = Some(picker.dir.clone());
+                    }
+                }
+            }
+        }
+        if go_requested {
+            let raw = picker.path_edit.trim().trim_matches('"').to_string();
+            let typed = PathBuf::from(&raw);
+            let candidate = if typed.is_absolute() {
+                typed
+            } else {
+                picker.dir.join(&typed)
+            };
+            if candidate.is_dir() {
+                navigate = Some(candidate);
+            } else if candidate.is_file() && local::is_supported_local_file(&candidate) {
+                picker.dir = candidate
+                    .parent()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| picker.dir.clone());
+                picker.path_edit = picker.dir.to_string_lossy().into_owned();
+                select = Some(Some(candidate));
+                picker.error = None;
+            } else if candidate.is_file() {
+                picker.error = Some(crate::trf!(
+                    "Desteklenmeyen dosya türü: {raw}",
+                    "Unsupported file type: {raw}"
+                ));
+            } else {
+                picker.error = Some(crate::trf!(
+                    "Yol bulunamadı: {raw}",
+                    "Path not found: {raw}"
+                ));
+            }
+        }
+        if let Some(selected) = select {
+            picker.selected = selected;
+            picker.error = None;
+        }
+        if let Some(dir) = navigate {
+            picker.navigate(dir);
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            close = true;
+        }
+        if let Some(path) = add_path {
+            match self.add_local_paths(ctx, vec![path]) {
+                Ok(_) => close = true,
+                Err(error) => picker.error = Some(error),
+            }
+        }
+        if !close {
+            self.local_picker = Some(picker);
         }
     }
 
@@ -2141,7 +3146,7 @@ impl ReaderApp {
         let message = if is_online {
             crate::trf!("\"{name}\" kütüphaneden kaldırılsın mı? İndirilen bölümler ve okuma geçmişi silinmez.", "Remove \"{name}\" from library? Downloaded chapters and reading history will not be deleted.")
         } else {
-            crate::trf!("\"{name}\" kütüphaneden kaldırılsın mı? Disk klasörü silinmez, yalnızca listeden gizlenir.", "Remove \"{name}\" from library? The disk folder will not be deleted, only hidden from the list.")
+            crate::trf!("\"{name}\" kütüphaneden kaldırılsın mı? Diskteki dosya/klasör silinmez, yalnızca listeden gizlenir.", "Remove \"{name}\" from library? The file/folder on disk is not deleted, only hidden from the list.")
         };
         let mut close = false;
         let mut confirmed = false;
@@ -4050,11 +5055,7 @@ impl ReaderApp {
     // ==================================================================== Mihon UI helpers
 
     fn pal(&self) -> Palette {
-        if self.dark_theme {
-            Palette::mihon_dark()
-        } else {
-            Palette::mihon_light()
-        }
+        Palette::for_theme(self.dark_theme, self.settings.accent, self.settings.oled_black)
     }
 
     fn show_bottom_nav(&self) -> bool {
@@ -4077,15 +5078,19 @@ impl ReaderApp {
             ));
         }
         if !manga.path.as_os_str().is_empty() {
-            for name in [
-                "cover.jpg", "cover.jpeg", "cover.png", "cover.webp", "cover.JPG", "cover.PNG",
-                "Cover.jpg", "Cover.png",
-            ] {
-                let file = manga.path.join(name);
-                if file.is_file() {
-                    return Some(format!("file:{}", file.to_string_lossy()));
+            if manga.path.is_dir() {
+                for name in [
+                    "cover.jpg", "cover.jpeg", "cover.png", "cover.webp", "cover.JPG", "cover.PNG",
+                    "Cover.jpg", "Cover.png", "folder.jpg", "folder.png",
+                ] {
+                    let file = manga.path.join(name);
+                    if file.is_file() {
+                        return Some(format!("file:{}", file.to_string_lossy()));
+                    }
                 }
             }
+            // Otherwise extract the cover from the first page (CBZ/CBR/CB7/CBT/EPUB/folder).
+            return Some(format!("localcover:{}", manga.path.to_string_lossy()));
         }
         None
     }
@@ -4170,6 +5175,14 @@ impl ReaderApp {
                         Err(error) => Err(error),
                     }
                 }
+            } else if let Some(local_path) = key_owned.strip_prefix("localcover:") {
+                local::cover_bytes(std::path::Path::new(local_path)).and_then(|bytes| {
+                    decode_cover_thumbnail(&bytes).map(|(width, height, rgba)| CoverBitmap {
+                        width,
+                        height,
+                        rgba,
+                    })
+                })
             } else {
                 let source_bytes = if let Some(path) = key_owned.strip_prefix("file:") {
                     fs::read(path).map_err(|e| crate::trf!("kapak okunamadı: {e}", "could not read cover: {e}"))
@@ -4467,7 +5480,14 @@ impl ReaderApp {
         let mut toggle_search = false;
         let mut cycle_sort = false;
         let mut refresh = false;
+        let mut open_picker: Option<LocalPickerMode> = None;
         screen_top_bar(ui, &pal, crate::i18n::t("Kütüphane"), false, |ui| {
+            if ui_theme::icon_button(ui, &pal, Icon::Plus, crate::i18n::t("Yerel dosya ekle")).clicked() {
+                open_picker = Some(LocalPickerMode::File);
+            }
+            if ui_theme::icon_button(ui, &pal, Icon::Folder, crate::i18n::t("Klasör ekle")).clicked() {
+                open_picker = Some(LocalPickerMode::Folder);
+            }
             if ui_theme::icon_button(ui, &pal, Icon::Refresh, crate::i18n::t("Kitaplığı yenile")).clicked() {
                 refresh = true;
             }
@@ -4478,6 +5498,9 @@ impl ReaderApp {
                 toggle_search = true;
             }
         });
+        if let Some(mode) = open_picker {
+            self.open_local_picker(mode);
+        }
         if refresh {
             self.reload_library();
             self.refresh_apk_sources(ctx);
@@ -4621,9 +5644,38 @@ impl ReaderApp {
                     &pal,
                     Icon::MenuBook,
                     crate::i18n::t("Kitaplığınız boş"),
-                    &crate::trf!("Göz At'ta bir manga açıp \"Kütüphaneye ekle\" deyin veya klasöre manga ekleyin: {}", "Open a manga in Browse and tap \"Add to library\", or add manga to the folder: {}", self.library.display()
-                    ),
+                    &crate::trf!("Göz At'ta bir manga açıp \"Kütüphaneye ekle\" deyin veya CBZ, CBR, CB7, CBT, EPUB ya da klasör ekleyin. Dosyaları pencereye sürükleyip bırakabilirsiniz.", "Open a manga in Browse and tap \"Add to library\", or add CBZ, CBR, CB7, CBT, EPUB files or folders. You can also drag and drop files onto the window."),
                 );
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let pad = ((ui.available_width() - 390.0) * 0.5).max(16.0);
+                    ui.add_space(pad);
+                    if ui_theme::m3_button(
+                        ui,
+                        &pal,
+                        ButtonKind::Filled,
+                        crate::i18n::t("Yerel dosya ekle"),
+                        Some(Icon::Plus),
+                        true,
+                    )
+                    .clicked()
+                    {
+                        self.open_local_picker(LocalPickerMode::File);
+                    }
+                    ui.add_space(6.0);
+                    if ui_theme::m3_button(
+                        ui,
+                        &pal,
+                        ButtonKind::Tonal,
+                        crate::i18n::t("Klasör ekle"),
+                        Some(Icon::Folder),
+                        true,
+                    )
+                    .clicked()
+                    {
+                        self.open_local_picker(LocalPickerMode::Folder);
+                    }
+                });
             }
             return;
         }
@@ -4678,10 +5730,11 @@ impl ReaderApp {
                         .unwrap_or(0);
                     let texture = self.cover_texture(ctx, manga_idx);
                     let cover_rect = egui::Rect::from_min_size(rect.min, egui::vec2(cell_w, cover_h));
+                    let corner_radius = 10.0 * ui_theme::cover_corner_scale();
                     if response.hovered() {
                         ui.painter().rect_filled(
                             cover_rect.expand(3.0),
-                            egui::Rounding::same(13.0),
+                            egui::Rounding::same(corner_radius + 3.0),
                             pal.surface_high,
                         );
                     }
@@ -4689,7 +5742,7 @@ impl ReaderApp {
                     if response.hovered() {
                         ui.painter().rect_stroke(
                             cover_rect,
-                            egui::Rounding::same(10.0),
+                            egui::Rounding::same(corner_radius),
                             egui::Stroke::new(1.5, pal.primary),
                         );
                     }
@@ -8001,6 +9054,14 @@ impl ReaderApp {
             return;
         }
         let mut dark = self.dark_theme;
+        let mut accent = self.settings.accent;
+        let mut oled_black = self.settings.oled_black;
+        let mut cover_corners = self.settings.cover_corners;
+        let mut ui_scale_percent = self.settings.ui_scale_percent;
+        let mut reset_appearance = false;
+        let local_paths_snapshot = self.local_paths.clone();
+        let mut open_picker: Option<LocalPickerMode> = None;
+        let mut remove_local_source: Option<usize> = None;
         let mut nsfw = self.show_nsfw;
         let mut refresh_library = false;
         let library_path = self.library.to_string_lossy().into_owned();
@@ -8031,6 +9092,136 @@ impl ReaderApp {
                             });
                         });
                     });
+                    if dark {
+                        ui.add_space(10.0);
+                        ui_theme::divider(ui, &pal);
+                        ui.add_space(10.0);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui_theme::toggle_switch(ui, &pal, &mut oled_black);
+                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                let (ic, _) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::hover());
+                                ui_theme::paint_icon(ui.painter(), ic, Icon::Cloud, pal.on_surface_variant, 1.9);
+                                ui.add_space(10.0);
+                                ui.vertical(|ui| {
+                                    ui.label(egui::RichText::new(crate::i18n::t("OLED siyah arka plan")).font(ui_theme::font_medium(15.0)).color(pal.on_surface));
+                                    ui.label(egui::RichText::new(crate::i18n::t("Koyu temada saf siyah yüzeyler kullanır (OLED ekranlar için).")).font(ui_theme::font_regular(12.0)).color(pal.on_surface_variant));
+                                });
+                            });
+                        });
+                    }
+                });
+                ui.add_space(10.0);
+                settings_card(ui, &pal, |ui| {
+                    ui.label(egui::RichText::new(crate::i18n::t("Vurgu rengi")).font(ui_theme::font_medium(15.0)).color(pal.on_surface));
+                    ui.add_space(3.0);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(crate::i18n::t("Düğmeler, seçimler ve vurgular için renk paletini seçin."))
+                                .font(ui_theme::font_regular(12.0))
+                                .color(pal.on_surface_variant),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        for option in settings::AccentColor::ALL {
+                            let selected = accent == option;
+                            let (rect, response) = ui.allocate_exact_size(egui::vec2(38.0, 38.0), egui::Sense::click());
+                            let center = rect.center();
+                            let swatch = Palette::accent_swatch(option);
+                            ui.painter().circle_filled(center, 12.5, swatch);
+                            if selected {
+                                ui.painter().circle_stroke(center, 16.0, egui::Stroke::new(2.2, pal.primary));
+                                ui_theme::paint_icon(
+                                    ui.painter(),
+                                    egui::Rect::from_center_size(center, egui::vec2(13.0, 13.0)),
+                                    Icon::Check,
+                                    egui::Color32::WHITE,
+                                    2.0,
+                                );
+                            } else if response.hovered() {
+                                ui.painter().circle_stroke(center, 16.0, egui::Stroke::new(1.2, pal.outline));
+                            }
+                            if response.hovered() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            let response = response.on_hover_text(option.label());
+                            if response.clicked() {
+                                accent = option;
+                            }
+                            ui.add_space(4.0);
+                        }
+                        ui.add_space(6.0);
+                        ui.label(
+                            egui::RichText::new(accent.label())
+                                .font(ui_theme::font_medium(12.5))
+                                .color(pal.primary),
+                        );
+                    });
+                    ui.add_space(10.0);
+                    ui_theme::divider(ui, &pal);
+                    ui.add_space(10.0);
+                    ui.label(egui::RichText::new(crate::i18n::t("Köşe yuvarlaklığı")).font(ui_theme::font_medium(15.0)).color(pal.on_surface));
+                    ui.add_space(3.0);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(crate::i18n::t("Kapak ve kart köşelerinin yuvarlaklığı."))
+                                .font(ui_theme::font_regular(12.0))
+                                .color(pal.on_surface_variant),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        for option in settings::CoverCorners::ALL {
+                            if ui_theme::chip(ui, &pal, option.label(), cover_corners == option).clicked() {
+                                cover_corners = option;
+                            }
+                            ui.add_space(4.0);
+                        }
+                    });
+                    ui.add_space(10.0);
+                    ui_theme::divider(ui, &pal);
+                    ui.add_space(10.0);
+                    ui.label(egui::RichText::new(crate::i18n::t("Arayüz ölçeği")).font(ui_theme::font_medium(15.0)).color(pal.on_surface));
+                    ui.add_space(3.0);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(crate::i18n::t("Tüm arayüzü ve yazıları büyütür veya küçültür."))
+                                .font(ui_theme::font_regular(12.0))
+                                .color(pal.on_surface_variant),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        for percent in [90usize, 100, 110, 120, 130] {
+                            let label = format!("{percent}%");
+                            if ui_theme::chip(ui, &pal, &label, ui_scale_percent == percent).clicked() {
+                                ui_scale_percent = percent;
+                            }
+                            ui.add_space(4.0);
+                        }
+                    });
+                    ui.add_space(6.0);
+                    ui.label(
+                        egui::RichText::new(crate::trf!("Etkin: %{ui_scale_percent}", "Active: {ui_scale_percent}%"))
+                            .font(ui_theme::font_medium(12.5))
+                            .color(pal.primary),
+                    );
+                    ui.add_space(8.0);
+                    if ui_theme::m3_button(
+                        ui,
+                        &pal,
+                        ButtonKind::Text,
+                        crate::i18n::t("Görünüm varsayılanlarına dön"),
+                        Some(Icon::Refresh),
+                        true,
+                    )
+                    .clicked()
+                    {
+                        reset_appearance = true;
+                    }
                 });
                 ui.add_space(10.0);
                 settings_section_label(ui, &pal, crate::i18n::t("Dil"));
@@ -8254,16 +9445,110 @@ impl ReaderApp {
                         if ui_theme::m3_button(ui, &pal, ButtonKind::Tonal, crate::i18n::t("Kitaplığı yeniden tara"), Some(Icon::Refresh), true).clicked() {
                             refresh_library = true;
                         }
+                        ui.add_space(10.0);
+                        ui_theme::divider(ui, &pal);
+                        ui.add_space(10.0);
+                        ui.label(egui::RichText::new(crate::i18n::t("Eklenen yerel kaynaklar")).font(ui_theme::font_medium(15.0)).color(pal.on_surface));
+                        ui.add_space(2.0);
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(crate::i18n::t("CBZ, CBR, CB7, CBT, ZIP, RAR, 7Z, TAR, EPUB veya resim dosyaları ile manga klasörleri ekleyin."))
+                                    .font(ui_theme::font_regular(12.0))
+                                    .color(pal.on_surface_variant),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(8.0);
+                        ui.horizontal_wrapped(|ui| {
+                            if ui_theme::m3_button(ui, &pal, ButtonKind::Tonal, crate::i18n::t("Yerel dosya ekle"), Some(Icon::Plus), true).clicked() {
+                                open_picker = Some(LocalPickerMode::File);
+                            }
+                            ui.add_space(4.0);
+                            if ui_theme::m3_button(ui, &pal, ButtonKind::Tonal, crate::i18n::t("Klasör ekle"), Some(Icon::Folder), true).clicked() {
+                                open_picker = Some(LocalPickerMode::Folder);
+                            }
+                        });
+                        ui.add_space(8.0);
+                        if local_paths_snapshot.is_empty() {
+                            ui.label(
+                                egui::RichText::new(crate::i18n::t("Henüz eklenen yerel dosya veya klasör yok."))
+                                    .font(ui_theme::font_regular(12.0))
+                                    .color(pal.on_surface_variant),
+                            );
+                        } else {
+                            for (index, path) in local_paths_snapshot.iter().enumerate() {
+                                ui.horizontal(|ui| {
+                                    let (ic, _) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
+                                    ui_theme::paint_icon(
+                                        ui.painter(),
+                                        ic,
+                                        if path.is_dir() { Icon::Folder } else { Icon::File },
+                                        pal.on_surface_variant,
+                                        1.7,
+                                    );
+                                    let full = path.display().to_string();
+                                    let label_w = (ui.available_width() - 52.0).max(80.0);
+                                    let font = ui_theme::font_regular(12.0);
+                                    let clipped = ui_theme::ellipsize(ui.ctx(), &full, &font, label_w);
+                                    ui.label(
+                                        egui::RichText::new(clipped)
+                                            .font(font)
+                                            .color(pal.on_surface_variant),
+                                    )
+                                    .on_hover_text(&full);
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        if ui_theme::icon_button(ui, &pal, Icon::Close, crate::i18n::t("Kaldır")).clicked() {
+                                            remove_local_source = Some(index);
+                                        }
+                                    });
+                                });
+                            }
+                        }
                     });
                 });
                 ui.add_space(18.0);
             });
+        if reset_appearance {
+            dark = true;
+            accent = settings::AccentColor::Blue;
+            oled_black = false;
+            cover_corners = settings::CoverCorners::Standard;
+            ui_scale_percent = settings::DEFAULT_UI_SCALE_PERCENT;
+        }
+        let mut appearance_changed = false;
         if self.dark_theme != dark {
             self.dark_theme = dark;
             self.settings.dark_theme = dark;
+            appearance_changed = true;
+        }
+        if self.settings.accent != accent {
+            self.settings.accent = accent;
+            appearance_changed = true;
+        }
+        if self.settings.oled_black != oled_black {
+            self.settings.oled_black = oled_black;
+            appearance_changed = true;
+        }
+        if self.settings.cover_corners != cover_corners {
+            self.settings.cover_corners = cover_corners;
+            appearance_changed = true;
+        }
+        if self.settings.ui_scale_percent != ui_scale_percent {
+            self.settings.ui_scale_percent = ui_scale_percent;
+            appearance_changed = true;
+        }
+        if appearance_changed {
             self.settings.save();
+            ui_theme::set_cover_corner_scale(cover_corners.scale());
             ui_theme::apply_visuals(ctx, &self.pal());
+            ctx.set_zoom_factor(ui_scale_percent as f32 / 100.0);
             ctx.request_repaint();
+        }
+        if let Some(mode) = open_picker {
+            self.open_local_picker(mode);
+        }
+        if let Some(index) = remove_local_source {
+            self.remove_local_source(index);
         }
         if self.show_nsfw != nsfw {
             self.show_nsfw = nsfw;
@@ -10352,6 +11637,18 @@ impl eframe::App for ReaderApp {
         if ctx.input(|i| !i.events.is_empty()) {
             touch_ui_activity();
         }
+        let dropped_paths: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .filter_map(|file| file.path.clone())
+                .collect()
+        });
+        if !dropped_paths.is_empty() {
+            if let Err(error) = self.add_local_paths(ctx, dropped_paths) {
+                self.library_error = Some(error);
+            }
+        }
         self.poll_extensions(ctx);
         self.pump_downloads(ctx);
         if self.tab != Tab::History {
@@ -10499,7 +11796,38 @@ impl eframe::App for ReaderApp {
                     }
                 });
         }
+        if !ctx.input(|i| i.raw.hovered_files.is_empty()) {
+            let pal = self.pal();
+            let screen = ctx.screen_rect();
+            let painter = ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::new("local_drop_overlay"),
+            ));
+            painter.rect_filled(screen, 0.0, egui::Color32::from_black_alpha(160));
+            let rect = egui::Rect::from_center_size(screen.center(), egui::vec2(460.0, 136.0).min(screen.size() - egui::vec2(24.0, 24.0)));
+            painter.rect_filled(rect, egui::Rounding::same(22.0), pal.surface_high);
+            painter.rect_stroke(
+                rect,
+                egui::Rounding::same(22.0),
+                egui::Stroke::new(1.5, pal.primary),
+            );
+            painter.text(
+                rect.center() - egui::vec2(0.0, 16.0),
+                egui::Align2::CENTER_CENTER,
+                crate::i18n::t("Yerel dosya veya klasör bırakın"),
+                ui_theme::font_bold(18.0),
+                pal.on_surface,
+            );
+            painter.text(
+                rect.center() + egui::vec2(0.0, 18.0),
+                egui::Align2::CENTER_CENTER,
+                crate::i18n::t("CBZ, CBR, CB7, CBT, EPUB, resim veya klasör"),
+                ui_theme::font_regular(12.5),
+                pal.on_surface_variant,
+            );
+        }
         self.captcha.ui(ctx);
+        self.local_picker_ui(ctx);
     }
 }
 

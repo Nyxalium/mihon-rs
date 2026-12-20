@@ -5,7 +5,10 @@ extension workflow, written in Rust with egui/eframe.
 
 ## Features
 
-- Local manga library: folders, image pages and CBZ/ZIP chapters with Mihon chapter recognition.
+- Local manga library: image folders, **CBZ/ZIP, CBR/RAR, CB7/7Z, CBT/TAR, EPUB** and single image
+  files with Mihon chapter recognition. Open files/folders from the Library toolbar or the built-in
+  file/folder picker, drag and drop them onto the window, or pass paths on the command line.
+  Added sources are persisted and covers are extracted automatically from the archive's first page.
 - Online sources through Android APK/JAR extensions via an embedded Suwayomi/AndroidCompat Java
   bridge (bundled JRE).
 - Extension repository management (Keiyoushi or any compatible `index.json` / `index.pb` repository)
@@ -17,7 +20,8 @@ extension workflow, written in Rust with egui/eframe.
 - Real update tracking for online library entries with update badges on cards and navigation.
 - Parallel chapter downloads (configurable concurrency) with segmented HTTP Range downloads,
   resume, CBZ output, delete/cancel controls.
-- Persistent settings: Turkish/English interface, dark/light theme, NSFW visibility, reader mode,
+- Persistent settings: Turkish/English interface, appearance (dark/light theme, six accent colors,
+  OLED black mode, cover corner rounding, 90%–130% interface scale), NSFW visibility, reader mode,
   fit width, library sort, download concurrency/connections and keyboard bindings.
 - History, downloaded chapters screen, batch download confirmation and many UI refinements.
 
@@ -94,7 +98,7 @@ Tests:
 Release packaging (creates ZIP + SHA-256 in `dist/`):
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\package_release.ps1 -Version 0.1.0
+powershell -ExecutionPolicy Bypass -File .\package_release.ps1 -Version 0.2.0
 ```
 
 ## Documentation

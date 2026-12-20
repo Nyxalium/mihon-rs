@@ -10,10 +10,11 @@ mihon-rs — desktop manga reader (port of Mihon's local reader core)
 
 USAGE:
   mihon-rs [LIBRARY_DIR]                       Open the desktop window (default library dir: library)
-  mihon-rs open [LIBRARY_DIR]                  Same as above
-  mihon-rs library <LIBRARY_DIR>               List manga folders and chapter counts
-  mihon-rs chapters <MANGA_DIR>                List chapters with recognized volume/number
-  mihon-rs pages <CHAPTER_PATH>                List the pages of a folder, .zip or .cbz chapter
+  mihon-rs open [LIBRARY_DIR] [PATH...]        Same as above; extra CBZ/CBR/CB7/CBT/EPUB/image files or
+                                               folders are added to local sources (or pass a file directly)
+  mihon-rs library <LIBRARY_DIR>               List local manga and chapter counts
+  mihon-rs chapters <MANGA_DIR|FILE>           List chapters with recognized volume/number
+  mihon-rs pages <CHAPTER_PATH>                List the pages of a folder, .cbz/.cbr/.cb7/.cbt/.zip/.rar/.7z/.tar/.epub
   mihon-rs export <CHAPTER_PATH> <OUT_DIR>     Extract a chapter's pages to a folder
   mihon-rs identify <MANGA_TITLE> <NAME>...    Recognize volume/chapter numbers for chapter names
                                                (names from most to least recent)
@@ -79,25 +80,51 @@ fn finish(result: Result<(), String>) -> ExitCode {
 }
 
 fn cmd_open(args: &[String]) -> Result<(), String> {
-    let dir = match args.first() {
-        Some(arg) => PathBuf::from(arg),
-        None => PathBuf::from("library"),
-    };
-    if !dir.is_dir() {
-        return Err(format!(
-            "library directory '{}' does not exist (create it and add manga folders, or pass another path)",
-            dir.display()
-        ));
+    let default_library = PathBuf::from("library");
+    let mut library = default_library.clone();
+    let mut extra: Vec<PathBuf> = Vec::new();
+    if let Some(first_arg) = args.first() {
+        let first = PathBuf::from(first_arg);
+        if first.is_dir() {
+            library = first;
+            extra.extend(args[1..].iter().map(PathBuf::from));
+        } else {
+            extra.extend(args.iter().map(PathBuf::from));
+        }
     }
-    local::scan_library(&dir).map_err(|e| format!("cannot read library: {e}"))?;
-    mihon_rs::gui::run(dir)
+    if !library.is_dir() {
+        if library == default_library && !extra.is_empty() {
+            std::fs::create_dir_all(&library).map_err(|e| {
+                format!(
+                    "cannot create library directory '{}': {e}",
+                    library.display()
+                )
+            })?;
+        } else {
+            return Err(format!(
+                "library directory '{}' does not exist (create it and add manga folders, or pass another path)",
+                library.display()
+            ));
+        }
+    }
+    for path in &extra {
+        if !path.exists() {
+            return Err(format!("path '{}' does not exist", path.display()));
+        }
+        if path.is_file() && !local::is_supported_local_file(path) {
+            return Err(format!("unsupported file type: {}", path.display()));
+        }
+    }
+    local::scan_library(&library).map_err(|e| format!("cannot read library: {e}"))?;
+    mihon_rs::gui::run_with_local(library, extra)
 }
 
 fn cmd_library(args: &[String]) -> Result<(), String> {
     let dir = require_dir(args.first(), "library directory")?;
-    let mangas = local::scan_library(dir).map_err(|e| format!("cannot read library: {e}"))?;
+    let mangas =
+        local::scan_library_with_paths(dir, &[]).map_err(|e| format!("cannot read library: {e}"))?;
     if mangas.is_empty() {
-        println!("(no manga folders in {})", dir.display());
+        println!("(no manga found in {})", dir.display());
     }
     for manga in mangas {
         match local::list_chapters(&manga.path) {
@@ -109,8 +136,8 @@ fn cmd_library(args: &[String]) -> Result<(), String> {
 }
 
 fn cmd_chapters(args: &[String]) -> Result<(), String> {
-    let dir = require_dir(args.first(), "manga directory")?;
-    let chapters = local::list_chapters(dir).map_err(|e| format!("cannot list chapters: {e}"))?;
+    let path = require_path(args.first(), "manga path")?;
+    let chapters = local::list_chapters(path).map_err(|e| format!("cannot list chapters: {e}"))?;
     if chapters.is_empty() {
         println!("(no supported chapters)");
     }

@@ -5,11 +5,23 @@
 //! Also provides Roboto-like typography (Segoe UI on Windows), hand-drawn Material-style vector
 //! icons and a few Material 3 widgets (buttons, chips, switches, search field, navigation items).
 
+use crate::settings::AccentColor;
 use eframe::egui::{
     self, Align2, Color32, CursorIcon, FontFamily, FontId, Pos2, Rect, Response, Rounding, Sense,
     Stroke, Ui, Vec2,
 };
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+/// Multiplier applied to cover corner radii (0 = square, 1 = standard, 1.8 = very round).
+static COVER_CORNER_SCALE_BITS: AtomicU32 = AtomicU32::new(0x3F80_0000);
+
+pub fn set_cover_corner_scale(scale: f32) {
+    COVER_CORNER_SCALE_BITS.store(scale.max(0.0).to_bits(), Ordering::Relaxed);
+}
+
+pub fn cover_corner_scale() -> f32 {
+    f32::from_bits(COVER_CORNER_SCALE_BITS.load(Ordering::Relaxed))
+}
 
 // ---------------------------------------------------------------------------------------------
 // Palette
@@ -130,6 +142,91 @@ impl Palette {
         }
     }
 
+    /// Builds the palette for the chosen theme, accent color and OLED-black option.
+    pub fn for_theme(dark: bool, accent: AccentColor, oled_black: bool) -> Self {
+        let mut pal = if dark {
+            Self::mihon_dark()
+        } else {
+            Self::mihon_light()
+        };
+        pal.apply_accent(accent);
+        if dark && oled_black {
+            pal.apply_oled();
+        }
+        pal
+    }
+
+    /// Seed color used for the accent swatch in Settings.
+    pub fn accent_seed_rgb(accent: AccentColor) -> (u8, u8, u8) {
+        match accent {
+            AccentColor::Blue => (0x4C, 0x8D, 0xF6),
+            AccentColor::Purple => (0x8B, 0x5C, 0xF6),
+            AccentColor::Green => (0x2E, 0xB8, 0x6A),
+            AccentColor::Orange => (0xF5, 0x8A, 0x2E),
+            AccentColor::Pink => (0xEC, 0x5C, 0x9A),
+            AccentColor::Teal => (0x16, 0xB8, 0xA6),
+        }
+    }
+
+    pub fn accent_swatch(accent: AccentColor) -> Color32 {
+        let (r, g, b) = Self::accent_seed_rgb(accent);
+        Color32::from_rgb(r, g, b)
+    }
+
+    /// Recolors the Material primary/secondary/tertiary roles from the accent hue while keeping
+    /// the neutral Mihon surface palette. Mihon blue is the original palette and is left as-is.
+    fn apply_accent(&mut self, accent: AccentColor) {
+        if accent == AccentColor::Blue {
+            return;
+        }
+        let (r, g, b) = Self::accent_seed_rgb(accent);
+        let (h, s, _) = rgb_to_hsl(r, g, b);
+        let h3 = (h + 52.0) % 360.0;
+        if self.is_dark {
+            self.primary = hsl_to_color(h, s.clamp(0.55, 0.86), 0.80);
+            self.on_primary = hsl_to_color(h, 0.65, 0.14);
+            self.primary_container = hsl_to_color(h, 0.62, 0.32);
+            self.on_primary_container = hsl_to_color(h, 0.78, 0.91);
+            self.secondary = hsl_to_color(h, 0.32, 0.78);
+            self.on_secondary = hsl_to_color(h, 0.40, 0.16);
+            self.secondary_container = hsl_to_color(h, 0.34, 0.31);
+            self.on_secondary_container = hsl_to_color(h, 0.45, 0.90);
+            self.tertiary = hsl_to_color(h3, 0.45, 0.75);
+            self.on_tertiary = hsl_to_color(h3, 0.50, 0.15);
+            self.tertiary_container = hsl_to_color(h3, 0.42, 0.28);
+            self.on_tertiary_container = hsl_to_color(h3, 0.55, 0.90);
+        } else {
+            self.primary = hsl_to_color(h, s.clamp(0.55, 0.80), 0.40);
+            self.on_primary = hsl_to_color(h, 0.35, 0.99);
+            self.primary_container = hsl_to_color(h, 0.65, 0.89);
+            self.on_primary_container = hsl_to_color(h, 0.70, 0.17);
+            self.secondary = hsl_to_color(h, 0.35, 0.42);
+            self.on_secondary = hsl_to_color(h, 0.35, 0.99);
+            self.secondary_container = hsl_to_color(h, 0.38, 0.90);
+            self.on_secondary_container = hsl_to_color(h, 0.50, 0.17);
+            self.tertiary = hsl_to_color(h3, 0.45, 0.36);
+            self.on_tertiary = hsl_to_color(h3, 0.35, 0.99);
+            self.tertiary_container = hsl_to_color(h3, 0.45, 0.86);
+            self.on_tertiary_container = hsl_to_color(h3, 0.55, 0.15);
+        }
+    }
+
+    /// Pure-black surfaces for OLED displays, keeping the colored accents and readable text.
+    fn apply_oled(&mut self) {
+        self.background = c(0x000000);
+        self.on_background = c(0xECEBEF);
+        self.surface = c(0x000000);
+        self.on_surface = c(0xECEBEF);
+        self.surface_lowest = c(0x000000);
+        self.surface_low = c(0x060608);
+        self.surface_variant = c(0x0D0D10);
+        self.surface_container = c(0x0B0B0E);
+        self.surface_high = c(0x141418);
+        self.surface_highest = c(0x1D1D22);
+        self.outline_variant = c(0x34343C);
+        self.on_surface_variant = c(0xC5C6D0);
+    }
+
     pub fn alpha(color: Color32, alpha: u8) -> Color32 {
         Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
     }
@@ -139,6 +236,71 @@ impl Palette {
         let m = |x: u8, y: u8| ((x as f32) * (1.0 - t) + (y as f32) * t).round() as u8;
         Color32::from_rgba_unmultiplied(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()), 255)
     }
+}
+
+fn rgb_to_hsl(r: u8, g: u8, b: u8) -> (f32, f32, f32) {
+    let r = r as f32 / 255.0;
+    let g = g as f32 / 255.0;
+    let b = b as f32 / 255.0;
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let l = (max + min) * 0.5;
+    if (max - min).abs() < f32::EPSILON {
+        return (0.0, 0.0, l);
+    }
+    let d = max - min;
+    let s = if l > 0.5 {
+        d / (2.0 - max - min)
+    } else {
+        d / (max + min)
+    };
+    let h = if max == r {
+        (g - b) / d + if g < b { 6.0 } else { 0.0 }
+    } else if max == g {
+        (b - r) / d + 2.0
+    } else {
+        (r - g) / d + 4.0
+    };
+    (h * 60.0, s, l)
+}
+
+fn hsl_to_color(h: f32, s: f32, l: f32) -> Color32 {
+    let h = ((h % 360.0) + 360.0) % 360.0 / 360.0;
+    let s = s.clamp(0.0, 1.0);
+    let l = l.clamp(0.0, 1.0);
+    if s <= f32::EPSILON {
+        let v = (l * 255.0).round() as u8;
+        return Color32::from_rgb(v, v, v);
+    }
+    let q = if l < 0.5 {
+        l * (1.0 + s)
+    } else {
+        l + s - l * s
+    };
+    let p = 2.0 * l - q;
+    let hue_to_rgb = |mut t: f32| -> f32 {
+        if t < 0.0 {
+            t += 1.0;
+        }
+        if t > 1.0 {
+            t -= 1.0;
+        }
+        if t < 1.0 / 6.0 {
+            p + (q - p) * 6.0 * t
+        } else if t < 0.5 {
+            q
+        } else if t < 2.0 / 3.0 {
+            p + (q - p) * (2.0 / 3.0 - t) * 6.0
+        } else {
+            p
+        }
+    };
+    let to_u8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    Color32::from_rgb(
+        to_u8(hue_to_rgb(h + 1.0 / 3.0)),
+        to_u8(hue_to_rgb(h)),
+        to_u8(hue_to_rgb(h - 1.0 / 3.0)),
+    )
 }
 
 pub fn apply_visuals(ctx: &egui::Context, pal: &Palette) {
@@ -158,9 +320,18 @@ pub fn apply_visuals(ctx: &egui::Context, pal: &Palette) {
     visuals.window_rounding = Rounding::same(16.0);
     visuals.menu_rounding = Rounding::same(12.0);
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, pal.outline_variant);
+    visuals.widgets.noninteractive.bg_fill = pal.surface_low;
+    visuals.widgets.inactive.bg_fill = pal.surface_high;
+    visuals.widgets.inactive.weak_bg_fill = pal.surface_high;
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, pal.on_surface_variant);
+    visuals.widgets.hovered.bg_fill = pal.surface_highest;
+    visuals.widgets.hovered.weak_bg_fill = pal.surface_highest;
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, pal.on_surface);
+    visuals.widgets.active.bg_fill = pal.surface_highest;
+    visuals.widgets.active.weak_bg_fill = pal.surface_highest;
     visuals.widgets.active.fg_stroke = Stroke::new(1.0, pal.primary);
+    visuals.widgets.open.bg_fill = pal.surface_high;
+    visuals.widgets.open.weak_bg_fill = pal.surface_high;
     ctx.set_visuals(visuals);
     ctx.style_mut(|style| {
         style.spacing.scroll = egui::style::ScrollStyle::solid();
@@ -442,6 +613,7 @@ pub enum Icon {
     Theme,
     Clean,
     Cloud,
+    File,
 }
 
 pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32, stroke_w: f32) {
@@ -630,6 +802,12 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
         }
         Icon::Cloud => {
             closed(&[(7.0, 18.0), (5.0, 16.2), (5.0, 13.4), (7.2, 11.8), (8.0, 9.0), (10.8, 7.4), (14.0, 8.2), (15.4, 10.6), (18.0, 11.4), (19.2, 13.6), (18.4, 16.2), (16.4, 18.0)]);
+        }
+        Icon::File => {
+            closed(&[(6.0, 3.6), (14.0, 3.6), (18.0, 7.6), (18.0, 20.4), (6.0, 20.4)]);
+            line(&[(14.0, 3.6), (14.0, 7.6), (18.0, 7.6)]);
+            line(&[(8.8, 12.4), (15.2, 12.4)]);
+            line(&[(8.8, 16.0), (15.2, 16.0)]);
         }
     }
 }
@@ -904,6 +1082,8 @@ pub fn paint_cover(
     radius: f32,
 ) {
     let painter = ui.painter();
+    let radius = (radius * cover_corner_scale())
+        .clamp(0.0, rect.width().min(rect.height()) * 0.5);
     let shadow_alpha = if pal.is_dark { 36 } else { 16 };
     for (spread, dy) in [(5.0, 2.5), (3.0, 2.0), (1.2, 1.2)] {
         let shadow_rect = rect.expand(spread).translate(egui::vec2(0.0, dy));
