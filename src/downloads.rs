@@ -1,0 +1,439 @@
+//! Offline chapter downloads: CBZ files stored under
+//! `%LOCALAPPDATA%\mihon-rs\downloads\<manga>\<chapter>.cbz` (Mihon's download layout).
+//!
+//! Folder/file names are percent-encoded for characters Windows does not allow in file names
+//! (`<>:"/\|?*%` and control characters) so the original manga/chapter names can be recovered
+//! when the downloads folder is scanned on the next start.
+
+use std::fs::{self, File};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipWriter};
+
+pub fn downloads_root() -> PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from("."));
+    base.join("mihon-rs").join("downloads")
+}
+
+/// Encodes characters that are invalid (or reserved) in Windows file names as `%XX`.
+pub fn encode_name(name: &str) -> String {
+    let mut out = String::new();
+    for ch in name.trim().chars() {
+        let byte = ch as u32;
+        if byte < 0x20 || matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' | '%')
+        {
+            out.push_str(&format!("%{:02X}", byte));
+        } else {
+            out.push(ch);
+        }
+    }
+    let trimmed = out.trim_end_matches(['.', ' ']).to_string();
+    if trimmed.is_empty() {
+        "x".to_string()
+    } else {
+        let stem = trimmed.split('.').next().unwrap_or("").to_ascii_uppercase();
+        if matches!(
+            stem.as_str(),
+            "CON"
+                | "PRN"
+                | "AUX"
+                | "NUL"
+                | "COM1"
+                | "COM2"
+                | "COM3"
+                | "COM4"
+                | "COM5"
+                | "COM6"
+                | "COM7"
+                | "COM8"
+                | "COM9"
+                | "LPT1"
+                | "LPT2"
+                | "LPT3"
+                | "LPT4"
+                | "LPT5"
+                | "LPT6"
+                | "LPT7"
+                | "LPT8"
+                | "LPT9"
+        ) {
+            format!("_{trimmed}")
+        } else {
+            trimmed
+        }
+    }
+}
+
+/// Reverses [`encode_name`].
+pub fn decode_name(name: &str) -> String {
+    let bytes = name.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Some(hex) = name.get(i + 1..i + 3) {
+                if let Ok(value) = u8::from_str_radix(hex, 16) {
+                    out.push(value);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+pub fn chapter_path(root: &Path, manga: &str, chapter: &str) -> PathBuf {
+    root.join(encode_name(manga))
+        .join(format!("{}.cbz", encode_name(chapter)))
+}
+
+#[derive(Clone, Debug)]
+pub struct DownloadedFile {
+    pub manga: String,
+    pub chapter: String,
+    pub path: PathBuf,
+}
+
+/// Lists all downloaded chapter CBZ files, sorted by manga/chapter name.
+pub fn scan(root: &Path) -> Vec<DownloadedFile> {
+    let mut out = Vec::new();
+    let Ok(manga_dirs) = fs::read_dir(root) else {
+        return out;
+    };
+    for manga_entry in manga_dirs.flatten() {
+        let manga_path = manga_entry.path();
+        if !manga_path.is_dir() {
+            continue;
+        }
+        let manga = decode_name(&manga_entry.file_name().to_string_lossy());
+        let Ok(files) = fs::read_dir(&manga_path) else {
+            continue;
+        };
+        for file_entry in files.flatten() {
+            let path = file_entry.path();
+            if !path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("cbz"))
+            {
+                continue;
+            }
+            let chapter = path
+                .file_stem()
+                .map(|stem| decode_name(&stem.to_string_lossy()))
+                .unwrap_or_default();
+            if manga.is_empty() || chapter.is_empty() {
+                continue;
+            }
+            out.push(DownloadedFile {
+                manga: manga.clone(),
+                chapter,
+                path,
+            });
+        }
+    }
+    out.sort_by(|a, b| {
+        a.manga
+            .to_lowercase()
+            .cmp(&b.manga.to_lowercase())
+            .then_with(|| a.chapter.cmp(&b.chapter))
+    });
+    out
+}
+
+fn guess_extension(bytes: &[u8]) -> &'static str {
+    match image::guess_format(bytes) {
+        Ok(image::ImageFormat::Png) => "png",
+        Ok(image::ImageFormat::WebP) => "webp",
+        Ok(image::ImageFormat::Gif) => "gif",
+        _ => "jpg",
+    }
+}
+
+/// Writes page images into a CBZ archive at `path` (atomically via a `.part` file).
+pub fn write_cbz(path: &Path, pages: &[Vec<u8>]) -> Result<u64, String> {
+    if pages.is_empty() {
+        return Err(crate::i18n::t("indirilecek sayfa yok").to_string());
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| crate::trf!("klasör oluşturulamadı: {e}", "could not create folder: {e}"))?;
+    }
+    let tmp = path.with_extension("cbz.part");
+    let file = File::create(&tmp).map_err(|e| crate::trf!("geçici dosya açılamadı: {e}", "could not open temporary file: {e}"))?;
+    let mut zip = ZipWriter::new(file);
+    let options = SimpleFileOptions::default()
+        .compression_method(CompressionMethod::Stored)
+        .unix_permissions(0o644);
+    for (index, bytes) in pages.iter().enumerate() {
+        let name = format!("{:03}.{}", index + 1, guess_extension(bytes));
+        zip.start_file(name, options)
+            .map_err(|e| crate::trf!("CBZ girdisi yazılamadı: {e}", "could not write CBZ entry: {e}"))?;
+        zip.write_all(bytes)
+            .map_err(|e| crate::trf!("CBZ sayfası yazılamadı: {e}", "could not write CBZ page: {e}"))?;
+    }
+    let file = zip
+        .finish()
+        .map_err(|e| crate::trf!("CBZ tamamlanamadı: {e}", "could not finalize CBZ: {e}"))?;
+    let _ = file.sync_all();
+    drop(file);
+    if path.exists() {
+        let _ = fs::remove_file(path);
+    }
+    fs::rename(&tmp, path).map_err(|e| crate::trf!("CBZ kaydedilemedi: {e}", "could not save CBZ: {e}"))?;
+    Ok(fs::metadata(path).map(|m| m.len()).unwrap_or(0))
+}
+
+/// Removes a downloaded CBZ and its manga folder if it became empty.
+fn fnv1a_hex(text: &str) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in text.as_bytes() {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{hash:016x}")
+}
+
+/// Root folder for per-chapter staging (downloaded pages waiting to become a CBZ). Kept between
+/// attempts so an interrupted or cancelled download resumes from the pages already fetched.
+pub fn staging_root() -> PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+        .unwrap_or_else(|| std::env::temp_dir());
+    base.join("mihon-rs").join("download_staging")
+}
+
+fn staging_dir_for(manga: &str, chapter: &str) -> PathBuf {
+    staging_root()
+        .join(fnv1a_hex(manga))
+        .join(fnv1a_hex(chapter))
+}
+
+/// Prepares the staging folder for a chapter and invalidates old pages if the page list changed.
+pub fn prepare_staging(manga: &str, chapter: &str, pages: &[String]) -> Result<PathBuf, String> {
+    let dir = staging_dir_for(manga, chapter);
+    prepare_staging_dir(&dir, manga, chapter, pages)?;
+    Ok(dir)
+}
+
+fn prepare_staging_dir(
+    dir: &Path,
+    manga: &str,
+    chapter: &str,
+    pages: &[String],
+) -> Result<(), String> {
+    let wanted = serde_json::json!({
+        "manga": manga,
+        "chapter": chapter,
+        "pages": pages,
+    });
+    let meta_path = dir.join("pages.json");
+    if dir.exists() {
+        let same = fs::read_to_string(&meta_path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .is_some_and(|value| value == wanted);
+        if !same {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+    fs::create_dir_all(dir).map_err(|e| crate::trf!("indirme geçici klasörü oluşturulamadı: {e}", "could not create download staging folder: {e}"))?;
+    if !meta_path.is_file() {
+        fs::write(&meta_path, wanted.to_string())
+            .map_err(|e| crate::trf!("indirme bilgisi yazılamadı: {e}", "could not write download info: {e}"))?;
+    }
+    Ok(())
+}
+
+pub fn staging_page_path(dir: &Path, index: usize) -> PathBuf {
+    dir.join(format!("page-{:04}.bin", index + 1))
+}
+
+pub fn staged_page_valid(path: &Path) -> bool {
+    fs::metadata(path)
+        .map(|meta| meta.is_file() && meta.len() > 0)
+        .unwrap_or(false)
+}
+
+pub fn staged_page_count(dir: &Path, total: usize) -> usize {
+    (0..total)
+        .filter(|&index| staged_page_valid(&staging_page_path(dir, index)))
+        .count()
+}
+
+/// Saves one downloaded page atomically (`.tmp` + rename), so a crash never leaves a half page.
+pub fn save_staged_page(dir: &Path, index: usize, bytes: &[u8]) -> Result<(), String> {
+    if bytes.is_empty() {
+        return Err(crate::i18n::t("boş sayfa kaydedilemez").to_string());
+    }
+    let final_path = staging_page_path(dir, index);
+    let tmp_path = dir.join(format!("page-{:04}.tmp", index + 1));
+    fs::write(&tmp_path, bytes).map_err(|e| crate::trf!("sayfa geçici dosyası yazılamadı: {e}", "could not write page temporary file: {e}"))?;
+    if final_path.exists() {
+        let _ = fs::remove_file(&final_path);
+    }
+    fs::rename(&tmp_path, &final_path).map_err(|e| crate::trf!("sayfa kaydedilemedi: {e}", "could not save page: {e}"))
+}
+
+/// Zips the staged pages into the final CBZ (stored, no recompression; streamed from disk so the
+/// pages do not have to stay in memory).
+pub fn write_cbz_from_staging(path: &Path, dir: &Path, total: usize) -> Result<u64, String> {
+    if total == 0 {
+        return Err(crate::i18n::t("indirilecek sayfa yok").to_string());
+    }
+    for index in 0..total {
+        let page = staging_page_path(dir, index);
+        if !staged_page_valid(&page) {
+            return Err(crate::trf!("sayfa {} indirilmemiş", "page {} not downloaded", index + 1));
+        }
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| crate::trf!("klasör oluşturulamadı: {e}", "could not create folder: {e}"))?;
+    }
+    let tmp = path.with_extension("cbz.part");
+    let file = File::create(&tmp).map_err(|e| crate::trf!("geçici dosya açılamadı: {e}", "could not open temporary file: {e}"))?;
+    let mut zip = ZipWriter::new(file);
+    let options = SimpleFileOptions::default()
+        .compression_method(CompressionMethod::Stored)
+        .unix_permissions(0o644);
+    for index in 0..total {
+        let page = staging_page_path(dir, index);
+        let mut page_file = File::open(&page).map_err(|e| crate::trf!("sayfa açılamadı: {e}", "could not open page: {e}"))?;
+        let mut head = [0u8; 32];
+        let read = page_file
+            .read(&mut head)
+            .map_err(|e| crate::trf!("sayfa okunamadı: {e}", "could not read page: {e}"))?;
+        page_file
+            .seek(SeekFrom::Start(0))
+            .map_err(|e| crate::trf!("sayfa okunamadı: {e}", "could not read page: {e}"))?;
+        let name = format!("{:03}.{}", index + 1, guess_extension(&head[..read]));
+        zip.start_file(name, options)
+            .map_err(|e| crate::trf!("CBZ girdisi yazılamadı: {e}", "could not write CBZ entry: {e}"))?;
+        std::io::copy(&mut page_file, &mut zip)
+            .map_err(|e| crate::trf!("CBZ sayfası yazılamadı: {e}", "could not write CBZ page: {e}"))?;
+    }
+    let file = zip
+        .finish()
+        .map_err(|e| crate::trf!("CBZ tamamlanamadı: {e}", "could not finalize CBZ: {e}"))?;
+    let _ = file.sync_all();
+    drop(file);
+    if path.exists() {
+        let _ = fs::remove_file(path);
+    }
+    fs::rename(&tmp, path).map_err(|e| crate::trf!("CBZ kaydedilemedi: {e}", "could not save CBZ: {e}"))?;
+    Ok(fs::metadata(path).map(|m| m.len()).unwrap_or(0))
+}
+
+pub fn clear_staging(dir: &Path) {
+    let _ = fs::remove_dir_all(dir);
+    if let Some(parent) = dir.parent() {
+        let _ = fs::remove_dir(parent);
+    }
+}
+
+pub fn remove_download(path: &Path) -> Result<(), String> {
+    if path.exists() {
+        fs::remove_file(path).map_err(|e| crate::trf!("dosya silinemedi: {e}", "could not delete file: {e}"))?;
+    }
+    if let Some(parent) = path.parent() {
+        let _ = fs::remove_dir(parent);
+    }
+    Ok(())
+}
+
+pub fn format_size(bytes: u64) -> String {
+    if bytes >= 1_048_576 {
+        format!("{:.1} MB", bytes as f64 / 1_048_576.0)
+    } else {
+        format!("{} KB", (bytes.max(1) + 1023) / 1024)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encode_and_decode_roundtrip_windows_special_chars() {
+        for name in [
+            "Bölüm 1: Başlangıç",
+            "Vol.1 Ch.1",
+            "A/B\\C*D?E<F>G|H\"I%J",
+            "  sondaki boşluk...  ",
+            "日本語 第1話",
+        ] {
+            let encoded = encode_name(name);
+            assert!(!encoded.contains(['<', '>', ':', '"', '/', '\\', '|', '?', '*']));
+            assert_eq!(decode_name(&encoded), name.trim().trim_end_matches(['.', ' ']));
+        }
+    }
+
+    #[test]
+    fn write_scan_and_remove_cbz() {
+        let root = std::env::temp_dir().join(format!("mihon-dl-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let png = {
+            let img = image::RgbaImage::from_pixel(2, 3, image::Rgba([10, 20, 30, 255]));
+            let mut bytes = Vec::new();
+            image::DynamicImage::ImageRgba8(img)
+                .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png)
+                .unwrap();
+            bytes
+        };
+        let path = chapter_path(&root, "Test: Manga", "Bölüm 1: Giriş");
+        let size = write_cbz(&path, &[png.clone(), png]).unwrap();
+        assert!(size > 100);
+        let found = scan(&root);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].manga, "Test: Manga");
+        assert_eq!(found[0].chapter, "Bölüm 1: Giriş");
+        assert_eq!(found[0].path, path);
+        remove_download(&path).unwrap();
+        assert!(scan(&root).is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn staging_resumes_saved_pages_and_builds_cbz() {
+        let root = std::env::temp_dir().join(format!("mihon-stage-test-{}", std::process::id()));
+        let staging = root.join("stage");
+        let out_dir = root.join("out");
+        let _ = fs::remove_dir_all(&root);
+        let pages = vec!["https://example.test/1.jpg".to_string(), "https://example.test/2.png".to_string()];
+        prepare_staging_dir(&staging, "Manga", "Bölüm 1", &pages).unwrap();
+        assert_eq!(staged_page_count(&staging, 2), 0);
+        let png = {
+            let img = image::RgbaImage::from_pixel(2, 3, image::Rgba([1, 2, 3, 255]));
+            let mut bytes = Vec::new();
+            image::DynamicImage::ImageRgba8(img)
+                .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png)
+                .unwrap();
+            bytes
+        };
+        save_staged_page(&staging, 1, &png).unwrap();
+        save_staged_page(&staging, 0, &png).unwrap();
+        assert_eq!(staged_page_count(&staging, 2), 2);
+        // Re-opening with the same page list keeps completed pages for resume.
+        prepare_staging_dir(&staging, "Manga", "Bölüm 1", &pages).unwrap();
+        assert_eq!(staged_page_count(&staging, 2), 2);
+        let cbz = chapter_path(&out_dir, "Manga", "Bölüm 1");
+        let size = write_cbz_from_staging(&cbz, &staging, 2).unwrap();
+        assert!(size > 100);
+        let archive = zip::ZipArchive::new(File::open(&cbz).unwrap()).unwrap();
+        assert_eq!(archive.len(), 2);
+        // A changed page list invalidates the staged pages.
+        let changed = vec!["https://example.test/other.jpg".to_string()];
+        prepare_staging_dir(&staging, "Manga", "Bölüm 1", &changed).unwrap();
+        assert_eq!(staged_page_count(&staging, 2), 0);
+        clear_staging(&staging);
+        assert!(!staging.exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+}

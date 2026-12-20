@@ -1,0 +1,40 @@
+# Rust build output
+/target/
+
+# Built binaries / pack output (distributed via GitHub Releases instead)
+/dist/
+*.exe
+*.pdb
+
+# User library / local data (never commit)
+/library/
+/settings.tsv
+/library.tsv
+/library_hidden.tsv
+/progress.tsv
+/repos.tsv
+/installed.tsv
+/history_meta.tsv
+/scripts/
+/thumbs/
+/icons/
+/downloads/
+
+# Bundled runtime binaries (too large for the git repo; fetched/placed locally)
+/bridge/jre/
+/bridge/suwayomi/Suwayomi-Server-v2.4.2373.jar
+
+# Generated Java bridge/build artifacts
+/bridge/classes/
+/bridge/suwayomi-classes/
+/bridge/suwayomi-overlay-classes/
+/bridge/suwayomi-patch/classes/
+/bridge/sources.txt
+/bridge/suwayomi-sources.txt
+
+# OS / editor junk
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/
