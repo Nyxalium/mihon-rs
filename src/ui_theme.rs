@@ -219,10 +219,43 @@ pub fn paint_hairline(painter: &egui::Painter, from: Pos2, to: Pos2, pal: &Palet
 
 static FONTS_LOADED: AtomicBool = AtomicBool::new(false);
 
+fn read_first_font(paths: &[&str]) -> Option<Vec<u8>> {
+    paths.iter().find_map(|path| std::fs::read(path).ok())
+}
+
 pub fn install_fonts(ctx: &egui::Context) {
-    let regular = std::fs::read(r"C:\Windows\Fonts\segoeui.ttf").ok();
-    let semibold = std::fs::read(r"C:\Windows\Fonts\seguisb.ttf").ok();
-    let bold = std::fs::read(r"C:\Windows\Fonts\segoeuib.ttf").ok();
+    let regular_paths: &[&str] = if cfg!(windows) {
+        &[r"C:\Windows\Fonts\segoeui.ttf"]
+    } else {
+        &[
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans.ttf",
+            "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
+        ]
+    };
+    let semibold_paths: &[&str] = if cfg!(windows) {
+        &[r"C:\Windows\Fonts\seguisb.ttf"]
+    } else {
+        &[
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-Bold.ttf",
+        ]
+    };
+    let bold_paths: &[&str] = if cfg!(windows) {
+        &[r"C:\Windows\Fonts\segoeuib.ttf"]
+    } else {
+        semibold_paths
+    };
+    let regular = read_first_font(regular_paths);
+    let semibold = read_first_font(semibold_paths);
+    let bold = read_first_font(bold_paths);
     if let (Some(regular), Some(semibold)) = (regular, semibold) {
         let bold = bold.unwrap_or_else(|| semibold.clone());
         let mut fonts = egui::FontDefinitions::default();

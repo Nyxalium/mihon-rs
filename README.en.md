@@ -1,6 +1,6 @@
 # mihon-rs — English README
 
-A native Windows desktop port of Mihon's local library, chapter recognition, reader and Android
+A native Windows and Linux desktop port of Mihon's local library, chapter recognition, reader and Android
 extension workflow, written in Rust with egui/eframe.
 
 ## Features
@@ -23,18 +23,26 @@ extension workflow, written in Rust with egui/eframe.
 
 ## Requirements
 
-- Windows 10 or Windows 11, x64.
-- For Cloudflare/Turnstile-protected sources, one of Microsoft Edge, Google Chrome or Brave must be
-  installed (the app opens it hidden off-screen only when a challenge needs solving).
-- End users do **not** need Java or Rust: the release ZIP bundles the JRE and Java bridge.
+- Windows 10/11 x64, or a Linux x64 desktop with OpenGL and X11/Wayland (Ubuntu 20.04+ / Debian 11+
+  or similar).
+- For Cloudflare/Turnstile-protected sources, one of Microsoft Edge, Google Chrome, Chromium or Brave
+  must be installed (the app opens it hidden off-screen only when a challenge needs solving).
+- End users do **not** need Java or Rust: the release archives bundle the JRE and Java bridge.
+  See `KURULUM.en.md` for detailed Linux library and first-run instructions.
 
-## Install (release ZIP)
+## Install (release archive)
 
+**Windows x64**
 1. Download `mihon-rs-windows-x64-<version>.zip` from GitHub Releases.
 2. Extract the **whole** archive to a folder (keep `mihon-rs.exe` and `bridge/` together).
 3. Run `run.cmd` (or `mihon-rs.exe`).
 4. If Windows SmartScreen warns about the unsigned executable, choose **More info → Run anyway**.
-5. First launch starts with an empty library and empty extension catalog.
+
+**Linux x64**
+1. Download `mihon-rs-linux-x64-<version>.tar.gz` from GitHub Releases.
+2. Extract it and run `chmod +x run.sh mihon-rs bridge/jre/bin/java && ./run.sh`.
+
+Both platforms start with an empty library and empty extension catalog.
 
 ### Adding extensions
 
@@ -58,15 +66,19 @@ library/
 
 ### Data location
 
-User data is stored in `%LOCALAPPDATA%\mihon-rs` (settings, library records, progress, downloaded
-chapters, icons, cached thumbnails). Delete that folder to reset the app. Never publish this folder.
+User data is stored in `%LOCALAPPDATA%\mihon-rs` on Windows and in `~/.local/share/mihon-rs` (or
+`$XDG_DATA_HOME/mihon-rs`) on Linux: settings, library records, progress, downloaded chapters, icons and
+cached thumbnails. Delete that folder to reset the app. Never publish this folder.
 
 ## Build from source
 
-Prerequisites: Windows x64, Rust toolchain (`rustup`), and the `bridge` runtime directory
-(`bridge/jre`, `bridge/classes`, `bridge/libs`, `bridge/suwayomi-classes`,
-`bridge/suwayomi-overlay-classes`, `bridge/suwayomi/Suwayomi-Server-v2.4.2373.jar`). The prebuilt
-runtime is distributed in the Release ZIP; large runtime files are intentionally excluded from Git.
+Prerequisites: Windows x64 or Linux x64, Rust toolchain (`rustup`), Java 17+ to compile the bridge, and
+the `bridge` runtime directory (`bridge/jre`, `bridge/classes`, `bridge/libs`,
+`bridge/suwayomi-classes`, `bridge/suwayomi-overlay-classes`,
+`bridge/suwayomi/Suwayomi-Server-v2.4.2373.jar`). The prebuilt runtime is distributed in the release
+archives; large runtime files are intentionally excluded from Git. On Linux use `bridge/build_bridge.sh`
+and `bridge/build_suwayomi.sh`; on Windows use `bridge\build_bridge.cmd` and
+`bridge\build_suwayomi.cmd`. See `KURULUM.en.md` and `packaging/linux-release.yml` for Linux details.
 
 ```powershell
 cargo build --release
@@ -96,7 +108,7 @@ powershell -ExecutionPolicy Bypass -File .\package_release.ps1 -Version 0.1.0
 ## License and third-party notices
 
 - Project code: Apache License 2.0 (`LICENSE`).
-- Mihon / Tachiyomi, Suwayomi-Server / AndroidCompat (MPL 2.0), BellSoft Liberica JRE (GPLv2 with
+- Mihon / Tachiyomi, Suwayomi-Server / AndroidCompat (MPL 2.0), bundled Java runtimes (GPLv2 with
   Classpath Exception) and Rust crates: see `THIRD_PARTY_NOTICES.md`.
 
-No third-party manga extensions or user data are included in the source repository or release ZIP.
+No third-party manga extensions or user data are included in the source repository or release archives.

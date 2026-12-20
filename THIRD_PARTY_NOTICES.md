@@ -22,17 +22,21 @@ geçerlidir.
 - **License:** Mozilla Public License 2.0 (MPL-2.0)
 - The embedded Java worker uses `Suwayomi-Server-v2.4.2373.jar` and modified/added Java sources
   under `bridge/suwayomi-src/` and `bridge/suwayomi-overlay-src/`. The source of those modified
-  files and the build scripts (`bridge/build_suwayomi.cmd`) are included in this repository.
-  The prebuilt runtime JAR is distributed in the release ZIP, not in the git repository.
+  files and the build scripts (`bridge/build_suwayomi.cmd`, `bridge/build_suwayomi.sh`) are included
+  in this repository. The prebuilt runtime JAR is distributed in the release archives (ZIP/TAR.GZ),
+  not in the git repository.
 - MPL-2.0 metinleri ve değiştirilmiş dosyaların kaynak kodu bu depodadır.
 
-## BellSoft Liberica JRE 21.0.5+11-LTS
+## Bundled Java runtimes
 
-- **Vendor:** BellSoft (https://bell-sw.com/liberica-jdk/)
-- **License:** GPLv2 with Classpath Exception (GPL-2.0-with-classpath-exception)
-- The Windows release ZIP bundles a runtime under `bridge/jre/` so end users do not need to
-  install Java. License notices are included in `bridge/jre/legal/`. Source code for the
-  runtime is available from BellSoft/Liberica and the OpenJDK project.
+- **Windows x64:** BellSoft Liberica JRE 21.0.5+11-LTS (https://bell-sw.com/liberica-jdk/), bundled
+  under `bridge/jre/`.
+- **Linux x64:** the OpenJDK runtime (JAVA_VERSION 25.0.5.1) shipped with the official
+  `Suwayomi-Server-v2.4.2373-linux-x64.tar.gz` distribution from
+  https://github.com/Suwayomi/Suwayomi-Server/releases/tag/v2.4.2373, bundled under `bridge/jre/`.
+- **License:** GPLv2 with Classpath Exception (GPL-2.0-with-classpath-exception). The runtimes are
+  bundled so end users do not need to install Java. License notices are included in
+  `bridge/jre/legal/`; source code is available from the respective vendors and the OpenJDK project.
 
 ## Rust crates
 
@@ -50,10 +54,12 @@ Direct dependencies (check the linked crates for their transitive dependencies):
 | flate2 1 | MIT OR Apache-2.0 |
 | rhai 1 | MIT OR Apache-2.0 |
 | url 2 | MIT OR Apache-2.0 |
-| native-tls / schannel (via ureq) | MIT OR Apache-2.0 |
+| native-tls / schannel (via ureq, Windows) | MIT OR Apache-2.0 |
+| rustls / webpki-roots (via ureq, Linux) | MIT OR Apache-2.0 |
+| x11-dl / wayland-client / glutin (via eframe, Linux) | MIT |
 
 ## Android extensions
 
-No third-party manga extension APKs/JARs are bundled in this repository or in the release ZIP.
+No third-party manga extension APKs/JARs are bundled in this repository or in the release archives.
 Users choose and install their own extensions from repositories they configure at runtime.
 Third-party extensions are not covered by this project's license.

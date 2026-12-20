@@ -332,6 +332,7 @@ public final class CloudflareChallengeSolver {
             command.add("--disable-backgrounding-occluded-windows");
             command.add("--disable-renderer-backgrounding");
             command.add("--disable-features=CalculateNativeWinOcclusion");
+        command.add("--disable-dev-shm-usage");
             command.add("--window-position=-2400,-2400");
             command.add("--window-size=640,520");
             command.add("--lang=tr-TR");
@@ -370,7 +371,17 @@ public final class CloudflareChallengeSolver {
             if (pf != null) candidates.add(pf + "\\BraveSoftware\\Brave-Browser\\Application\\brave.exe");
             if (pf86 != null) candidates.add(pf86 + "\\BraveSoftware\\Brave-Browser\\Application\\brave.exe");
             if (local != null) candidates.add(local + "\\Chromium\\Application\\chrome.exe");
-            for (String candidate : candidates) {
+            candidates.add("/usr/bin/google-chrome");
+        candidates.add("/usr/bin/google-chrome-stable");
+        candidates.add("/usr/bin/chromium");
+        candidates.add("/usr/bin/chromium-browser");
+        candidates.add("/usr/bin/microsoft-edge");
+        candidates.add("/usr/bin/microsoft-edge-stable");
+        candidates.add("/usr/bin/brave-browser");
+        candidates.add("/usr/bin/brave");
+        candidates.add("/snap/bin/chromium");
+        candidates.add("/snap/bin/brave");
+        for (String candidate : candidates) {
                 if (new File(candidate).isFile()) {
                     return candidate;
                 }
@@ -402,6 +413,9 @@ public final class CloudflareChallengeSolver {
         }
 
         private static void hideBrowserWindows(final long pid) {
+            if (!System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win")) {
+                return;
+            }
             User32.INSTANCE.EnumWindows((hwnd, data) -> {
                 IntByReference pidRef = new IntByReference();
                 User32.INSTANCE.GetWindowThreadProcessId(hwnd, pidRef);

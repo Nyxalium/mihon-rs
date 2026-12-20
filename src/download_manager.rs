@@ -29,11 +29,9 @@ fn fnv1a_hex(text: &str) -> String {
 }
 
 fn parts_root() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
-        .unwrap_or_else(|| std::env::temp_dir());
-    base.join("mihon-rs").join("download_parts")
+    crate::app_paths::data_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("download_parts")
 }
 
 fn parts_dir(url: &str) -> PathBuf {

@@ -339,6 +339,7 @@ final class RealBrowserCaptcha {
         command.add("--disable-backgrounding-occluded-windows");
         command.add("--disable-renderer-backgrounding");
         command.add("--disable-features=CalculateNativeWinOcclusion");
+        command.add("--disable-dev-shm-usage");
         command.add("--window-position=-2400,-2400");
         command.add("--window-size=520,390");
         command.add("--lang=tr-TR");
@@ -401,6 +402,16 @@ final class RealBrowserCaptcha {
         if (local != null) {
             candidates.add(local + "\\Chromium\\Application\\chrome.exe");
         }
+        candidates.add("/usr/bin/google-chrome");
+        candidates.add("/usr/bin/google-chrome-stable");
+        candidates.add("/usr/bin/chromium");
+        candidates.add("/usr/bin/chromium-browser");
+        candidates.add("/usr/bin/microsoft-edge");
+        candidates.add("/usr/bin/microsoft-edge-stable");
+        candidates.add("/usr/bin/brave-browser");
+        candidates.add("/usr/bin/brave");
+        candidates.add("/snap/bin/chromium");
+        candidates.add("/snap/bin/brave");
         for (String candidate : candidates) {
             if (new File(candidate).isFile()) {
                 return candidate;
@@ -438,7 +449,10 @@ final class RealBrowserCaptcha {
 
     /** Keeps every visible top-level window of the helper browser off-screen and out of the taskbar. */
     private static void hideBrowserWindows(final long pid) {
-        User32.INSTANCE.EnumWindows((hwnd, data) -> {
+        if (!System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win")) {
+                return;
+            }
+            User32.INSTANCE.EnumWindows((hwnd, data) -> {
             IntByReference pidRef = new IntByReference();
             User32.INSTANCE.GetWindowThreadProcessId(hwnd, pidRef);
             if (pidRef.getValue() != (int) pid) {

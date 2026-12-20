@@ -12,11 +12,9 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
 pub fn downloads_root() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
-        .unwrap_or_else(|| PathBuf::from("."));
-    base.join("mihon-rs").join("downloads")
+    crate::app_paths::data_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("downloads")
 }
 
 /// Encodes characters that are invalid (or reserved) in Windows file names as `%XX`.
@@ -203,11 +201,9 @@ fn fnv1a_hex(text: &str) -> String {
 /// Root folder for per-chapter staging (downloaded pages waiting to become a CBZ). Kept between
 /// attempts so an interrupted or cancelled download resumes from the pages already fetched.
 pub fn staging_root() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
-        .unwrap_or_else(|| std::env::temp_dir());
-    base.join("mihon-rs").join("download_staging")
+    crate::app_paths::data_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("download_staging")
 }
 
 fn staging_dir_for(manga: &str, chapter: &str) -> PathBuf {

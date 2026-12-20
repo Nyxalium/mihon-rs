@@ -1,6 +1,22 @@
-# mihon-rs Windows Kurulumu / Installation
+# mihon-rs Kurulumu / Installation (Windows & Linux)
 
-## Gereksinimler / Requirements
+## Linux x64
+
+1. `mihon-rs-linux-x64-<sürüm>.tar.gz` dosyasını indirip çıkarın.
+2. `chmod +x run.sh mihon-rs bridge/jre/bin/java` ve ardından `./run.sh` çalıştırın.
+3. Gereksinim: OpenGL ve X11/Wayland destekli Linux x64 masaüstü (Ubuntu 20.04+ / Debian 11+ veya benzeri).
+   Debian/Ubuntu'da eksik kütüphaneler için:
+   `sudo apt-get install -y libgl1 libegl1 libxkbcommon0 libxkbcommon-x11-0 libx11-6 libxcursor1 libxi6 libxrandr2`
+4. Bulut doğrulaması (Cloudflare/Turnstile) için **Google Chrome, Chromium, Microsoft Edge veya Brave**
+   kurulu olmalıdır. Java veya Rust kurmanız gerekmez.
+5. Verileriniz `~/.local/share/mihon-rs` (veya `$XDG_DATA_HOME/mihon-rs`) altında tutulur.
+   Yerel kütüphane yolu: `./mihon-rs "/path/to/library"`.
+
+Ayrıntılı İngilizce kurulum: `KURULUM.en.md`.
+
+## Windows x64
+
+### Gereksinimler / Requirements
 
 - Windows 10 veya Windows 11 (64-bit / x64)
 - Java veya Rust kurmanız gerekmez; gerekli JRE ve köprü `bridge/` klasörüyle birlikte gelir.

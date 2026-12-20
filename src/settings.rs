@@ -288,10 +288,7 @@ impl Default for AppSettings {
 }
 
 fn settings_path() -> Option<PathBuf> {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))?;
-    Some(base.join("mihon-rs").join("settings.tsv"))
+    Some(crate::app_paths::data_dir()?.join("settings.tsv"))
 }
 
 impl AppSettings {

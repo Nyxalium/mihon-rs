@@ -1,5 +1,6 @@
 # Rust build output
 /target/
+/target-linux/
 
 # Built binaries / pack output (distributed via GitHub Releases instead)
 /dist/
@@ -23,6 +24,7 @@
 # Bundled runtime binaries (too large for the git repo; fetched/placed locally)
 /bridge/jre/
 /bridge/suwayomi/Suwayomi-Server-v2.4.2373.jar
+/bridge/suwayomi/Suwayomi-Server-v2.4.2373-linux-x64.tar.gz
 
 # Generated Java bridge/build artifacts
 /bridge/classes/

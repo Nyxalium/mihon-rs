@@ -91,11 +91,7 @@ fn now_ms() -> u64 {
 }
 
 pub fn config_dir() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
-        .unwrap_or_else(|| PathBuf::from("."));
-    base.join("mihon-rs")
+    crate::app_paths::data_dir().unwrap_or_else(|| PathBuf::from("."))
 }
 
 pub fn extensions_dir() -> PathBuf {
@@ -145,11 +141,15 @@ pub(crate) fn agent() -> Result<ureq::Agent, String> {
     static AGENT: std::sync::OnceLock<Result<ureq::Agent, String>> = std::sync::OnceLock::new();
     AGENT
         .get_or_init(|| {
-            let tls = ureq::native_tls::TlsConnector::new()
-                .map_err(|e| format!("TLS init failed: {e}"))?;
-            Ok(ureq::AgentBuilder::new()
-                .tls_connector(std::sync::Arc::new(tls))
-                .timeout_connect(Duration::from_secs(12))
+            // ureq's native-tls feature is opt-in: it uses the OS certificate store (SChannel on Windows).
+            let builder = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(12));
+            #[cfg(windows)]
+            let builder = {
+                let tls = ureq::native_tls::TlsConnector::new()
+                    .map_err(|e| format!("TLS init failed: {e}"))?;
+                builder.tls_connector(std::sync::Arc::new(tls))
+            };
+            Ok(builder
                 .timeout(Duration::from_secs(120))
                 .max_idle_connections(40)
                 .max_idle_connections_per_host(16)

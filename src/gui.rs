@@ -494,10 +494,7 @@ fn now_ms() -> u64 {
 }
 
 fn progress_path() -> Option<PathBuf> {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))?;
-    Some(base.join("mihon-rs").join("progress.tsv"))
+    Some(crate::app_paths::data_dir()?.join("progress.tsv"))
 }
 
 #[derive(Debug, Clone)]
@@ -9942,11 +9939,8 @@ fn fnv1a_hex(text: &str) -> String {
 }
 
 fn thumbnail_cache_path(key: &str) -> Option<PathBuf> {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))?;
     Some(
-        base.join("mihon-rs")
+        crate::app_paths::data_dir()?
             .join("thumbs")
             .join(format!("{}.img", fnv1a_hex(key))),
     )

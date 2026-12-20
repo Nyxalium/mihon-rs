@@ -68,7 +68,7 @@ New-Item -ItemType Directory -Path (Join-Path $stage "bridge") | Out-Null
 Write-Host "Copying files..."
 Copy-Item -LiteralPath $builtExe -Destination (Join-Path $stage "mihon-rs.exe")
 Copy-Item -LiteralPath (Join-Path $root "run.cmd") -Destination $stage
-foreach ($doc in @("README.md", "README.en.md", "RELEASE_NOTES.md", "KURULUM.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "PAYLASIM.md")) {
+foreach ($doc in @("README.md", "README.en.md", "RELEASE_NOTES.md", "KURULUM.md", "KURULUM.en.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "PAYLASIM.md")) {
     $docPath = Join-Path $root $doc
     if (Test-Path $docPath) { Copy-Item -LiteralPath $docPath -Destination $stage }
 }

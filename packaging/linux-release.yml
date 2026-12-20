@@ -1,0 +1,93 @@
+# Optional CI workflow: Linux x64 build and GitHub Release upload.
+# Move this file to .github/workflows/linux-release.yml and push with a token that has
+# "workflow" scope (or enable it from the GitHub web UI) to run it via Actions -> Linux Release.
+
+name: Linux Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to upload assets to"
+        required: true
+        default: "v0.1.0"
+
+permissions:
+  contents: write
+
+jobs:
+  linux-x64:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential pkg-config libssl-dev curl tar gzip \
+            libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libgl1-mesa-dev libegl1-mesa-dev
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Download Suwayomi runtime (Linux x64)
+        run: |
+          set -euo pipefail
+          curl -fL --retry 3 --retry-delay 2 -o /tmp/suwayomi.tar.gz \
+            https://github.com/Suwayomi/Suwayomi-Server/releases/download/v2.4.2373/Suwayomi-Server-v2.4.2373-linux-x64.tar.gz
+          mkdir -p /tmp/suwayomi
+          tar -xzf /tmp/suwayomi.tar.gz -C /tmp/suwayomi --strip-components=1 \
+            Suwayomi-Server-v2.4.2373-linux-x64/bin/Suwayomi-Server.jar \
+            Suwayomi-Server-v2.4.2373-linux-x64/jre
+          mkdir -p bridge/suwayomi bridge/jre
+          cp /tmp/suwayomi/bin/Suwayomi-Server.jar bridge/suwayomi/Suwayomi-Server-v2.4.2373.jar
+          cp -a /tmp/suwayomi/jre/. bridge/jre/
+          chmod +x bridge/jre/bin/java
+          cp /tmp/suwayomi.tar.gz bridge/suwayomi/Suwayomi-Server-v2.4.2373-linux-x64.tar.gz
+          ls -lh bridge/suwayomi/Suwayomi-Server-v2.4.2373.jar bridge/jre/bin/java
+
+      - name: Build Java bridge
+        run: |
+          set -euo pipefail
+          chmod +x bridge/build_bridge.sh bridge/build_suwayomi.sh bridge/jre/bin/java
+          ./bridge/build_bridge.sh
+          ./bridge/build_suwayomi.sh
+
+      - name: Build Rust release
+        run: cargo build --release --locked
+
+      - name: Package Linux x64 archive
+        run: |
+          set -euo pipefail
+          python3 packaging/package_linux.py --binary target/release/mihon-rs --jre-from bridge/jre --skip-bridge-populate
+          ls -lh dist/mihon-rs-linux-x64-*
+          cat dist/mihon-rs-linux-x64-0.1.0-SHA256SUMS.txt
+
+      - name: Upload assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ -z "${TAG:-}" ]; then TAG="v0.1.0"; fi
+          gh release upload "$TAG" \
+            dist/mihon-rs-linux-x64-0.1.0.tar.gz \
+            dist/mihon-rs-linux-x64-0.1.0-SHA256SUMS.txt \
+            --clobber
+
+      - name: Upload workflow artifact (backup)
+        uses: actions/upload-artifact@v4
+        with:
+          name: mihon-rs-linux-x64-0.1.0
+          path: |
+            dist/mihon-rs-linux-x64-0.1.0.tar.gz
+            dist/mihon-rs-linux-x64-0.1.0-SHA256SUMS.txt
+          if-no-files-found: error

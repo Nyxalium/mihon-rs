@@ -1,4 +1,5 @@
 pub mod apk_bridge;
+pub mod app_paths;
 pub mod captcha;
 pub mod chapter_recognition;
 pub mod download_manager;

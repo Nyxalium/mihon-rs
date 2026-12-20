@@ -71,8 +71,19 @@ fn find_bridge_dir() -> Result<PathBuf, String> {
     )
 }
 
+fn java_exe_name() -> &'static str {
+    if cfg!(windows) {
+        "java.exe"
+    } else {
+        "java"
+    }
+}
+
 fn find_java(bridge_dir: &Path) -> Result<PathBuf, String> {
-    let bundled = bridge_dir.join("jre").join("bin").join("java.exe");
+    let bundled = bridge_dir
+        .join("jre")
+        .join("bin")
+        .join(java_exe_name());
     if bundled.is_file() {
         return Ok(bundled);
     }
@@ -82,18 +93,20 @@ fn find_java(bridge_dir: &Path) -> Result<PathBuf, String> {
             .join("jre")
             .join("jre-21.0.5")
             .join("bin")
-            .join("java.exe");
+            .join(java_exe_name());
         if dev.is_file() {
             return Ok(dev);
         }
     }
     if let Ok(java_home) = std::env::var("JAVA_HOME") {
-        let java = PathBuf::from(java_home).join("bin").join("java.exe");
+        let java = PathBuf::from(java_home)
+            .join("bin")
+            .join(java_exe_name());
         if java.is_file() {
             return Ok(java);
         }
     }
-    Ok(PathBuf::from("java"))
+    Ok(PathBuf::from(java_exe_name()))
 }
 
 fn jar_path(jar: &Path) -> Result<String, String> {
@@ -140,16 +153,23 @@ impl Worker {
         let suwayomi_jar = bridge_dir
             .join("suwayomi")
             .join("Suwayomi-Server-v2.4.2373.jar");
+        let classpath_sep = if cfg!(windows) { ";" } else { ":" };
         let (classpath, main_class) = if suwayomi_classes.is_dir() && suwayomi_jar.is_file() {
             (
-                format!("{};{}", suwayomi_classes.display(), suwayomi_jar.display()),
+                format!(
+                    "{}{}{}",
+                    suwayomi_classes.display(),
+                    classpath_sep,
+                    suwayomi_jar.display()
+                ),
                 "mihonbridge.SuwayomiMain",
             )
         } else {
             (
                 format!(
-                    "{};{}",
+                    "{}{}{}",
                     bridge_dir.join("classes").display(),
+                    classpath_sep,
                     bridge_dir.join("libs").join("*").display()
                 ),
                 "mihonbridge.Main",
@@ -769,10 +789,7 @@ pub fn fetch_image(
 // when an online operation (search, chapters, pages, downloads) actually needs the worker.
 
 fn source_cache_dir() -> Option<PathBuf> {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))?;
-    Some(base.join("mihon-rs").join("source_cache"))
+    Some(crate::app_paths::data_dir()?.join("source_cache"))
 }
 
 fn cache_file_name(pkg: &str) -> String {
