@@ -158,6 +158,20 @@ impl Progress {
         self.entries.get(&(manga.to_string(), chapter.to_string()))
     }
 
+    /// Scan history once for the filtered library, keeping unread titles at zero.
+    fn latest_for_titles<'a>(
+        &self,
+        titles: impl Iterator<Item = &'a str>,
+    ) -> HashMap<&'a str, u64> {
+        let mut latest: HashMap<_, _> = titles.map(|name| (name, 0)).collect();
+        for ((name, _), entry) in &self.entries {
+            if let Some(at) = latest.get_mut(name.as_str()) {
+                *at = entry.at.max(*at);
+            }
+        }
+        latest
+    }
+
     fn last_for(&self, manga: &str) -> Option<(String, usize)> {
         self.entries
             .iter()
@@ -5552,48 +5566,23 @@ impl ReaderApp {
             .filter(|(_, manga)| filter.is_empty() || manga.name.to_lowercase().contains(&filter))
             .map(|(index, _)| index)
             .collect();
-        let names: HashMap<usize, String> = indices
-            .iter()
-            .map(|&i| (i, self.mangas[i].name.clone()))
-            .collect();
         match self.library_sort {
             LibrarySort::Alphabetical => {
-                indices.sort_by(|a, b| names[a].to_lowercase().cmp(&names[b].to_lowercase()));
+                indices.sort_by_cached_key(|&i| self.mangas[i].name.to_lowercase());
             }
             LibrarySort::Chapters => {
-                indices.sort_by(|a, b| {
-                    self.mangas[*b]
-                        .chapter_count
-                        .cmp(&self.mangas[*a].chapter_count)
-                        .then_with(|| names[a].to_lowercase().cmp(&names[b].to_lowercase()))
+                indices.sort_by_cached_key(|&i| {
+                    let manga = &self.mangas[i];
+                    (std::cmp::Reverse(manga.chapter_count), manga.name.to_lowercase())
                 });
             }
             LibrarySort::Recent => {
-                indices.sort_by(|a, b| {
-                    let ta = self
-                        .progress
-                        .last_for(&names[a])
-                        .and_then(|(chapter, _)| {
-                            self.progress
-                                .entries
-                                .iter()
-                                .find(|((m, c), _)| m == &names[a] && c == &chapter)
-                                .map(|(_, e)| e.at)
-                        })
-                        .unwrap_or(0);
-                    let tb = self
-                        .progress
-                        .last_for(&names[b])
-                        .and_then(|(chapter, _)| {
-                            self.progress
-                                .entries
-                                .iter()
-                                .find(|((m, c), _)| m == &names[b] && c == &chapter)
-                                .map(|(_, e)| e.at)
-                        })
-                        .unwrap_or(0);
-                    tb.cmp(&ta)
-                        .then_with(|| names[a].to_lowercase().cmp(&names[b].to_lowercase()))
+                let latest = self.progress.latest_for_titles(
+                    indices.iter().map(|&i| self.mangas[i].name.as_str()),
+                );
+                indices.sort_by_cached_key(|&i| {
+                    let name = self.mangas[i].name.as_str();
+                    (std::cmp::Reverse(latest[name]), name.to_lowercase())
                 });
             }
         }
@@ -5818,6 +5807,29 @@ impl ReaderApp {
 
     // ==================================================================== Manga details
 
+    fn chapter_download_state(&self, manga: &MangaUi, chapter: &ChapterUi) -> Option<DownloadUiState> {
+        let online = manga.online_source.is_some() && chapter.online_url.is_some();
+        if !online && manga.source_label != "İndirilenler" {
+            return None;
+        }
+        let key = (manga.name.clone(), chapter.name.clone());
+        if self.downloaded.contains_key(&key) {
+            Some(DownloadUiState::Done)
+        } else if !online {
+            None
+        } else if let Some(&(done, total)) = self.download_progress.get(&key) {
+            Some(DownloadUiState::Downloading(done, total))
+        } else if self.download_queue.iter().any(|job| {
+            job.manga == manga.name && job.chapter == chapter.name
+        }) {
+            Some(DownloadUiState::Queued)
+        } else if self.download_errors.contains_key(&key) {
+            Some(DownloadUiState::Failed)
+        } else {
+            Some(DownloadUiState::Available)
+        }
+    }
+
     fn manga_detail_screen(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, manga_idx: usize) {
         let pal = self.pal();
         let Some(manga) = self.mangas.get(manga_idx) else {
@@ -5837,7 +5849,6 @@ impl ReaderApp {
         };
         let chapters_loaded = manga.chapters.is_some();
         let chapter_count = manga.chapters.as_ref().map_or(manga.chapter_count, Vec::len);
-        let chapter_list = manga.chapters.clone();
         let texture = self.cover_texture(ctx, manga_idx);
         let cover_tint = self.manga_cover_tint(manga_idx);
         let chapters_loading = self.online_loading_chapters == Some(manga_idx);
@@ -5847,66 +5858,11 @@ impl ReaderApp {
             None
         };
         let last_progress = self.progress.last_for(&name);
-        let mut rows: Vec<ChapterRowData> = Vec::new();
-        if let Some(chapters) = &chapter_list {
-            let loading_pages = self.loading_pages;
-            for (i, chapter) in chapters.iter().enumerate().rev() {
-                let progress = self.progress.get(&name, &chapter.name);
-                let completed = progress.is_some_and(progress_is_completed);
-                let subtitle = if chapter.error.is_some() {
-                    crate::i18n::t("okunamıyor").to_string()
-                } else if !chapter.pages_loaded {
-                    if loading_pages == Some((manga_idx, i)) {
-                        crate::i18n::t("yükleniyor...").to_string()
-                    } else {
-                        crate::i18n::t("bölümü açmak için dokun").to_string()
-                    }
-                } else if chapter.pages.is_empty() {
-                    crate::i18n::t("sayfa yok").to_string()
-                } else if let Some(p) = progress {
-                    crate::trf!("{} / {} sayfa", "{} / {} pages", (p.page + 1).min(chapter.pages.len()),
-                        chapter.pages.len()
-                    )
-                } else {
-                    crate::trf!("{} sayfa", "{} pages", chapter.pages.len())
-                };
-                let key = (name.clone(), chapter.name.clone());
-                let download = if is_online && chapter.online_url.is_some() {
-                    if self.downloaded.contains_key(&key) {
-                        Some(DownloadUiState::Done)
-                    } else if let Some((done, total)) = self.download_progress.get(&key) {
-                        Some(DownloadUiState::Downloading(*done, *total))
-                    } else if self.download_queue.iter().any(|job| {
-                        job.manga == name && job.chapter == chapter.name
-                    }) {
-                        Some(DownloadUiState::Queued)
-                    } else if self.download_errors.contains_key(&key) {
-                        Some(DownloadUiState::Failed)
-                    } else {
-                        Some(DownloadUiState::Available)
-                    }
-                } else if source_label == "İndirilenler" && self.downloaded.contains_key(&key) {
-                    Some(DownloadUiState::Done)
-                } else {
-                    None
-                };
-                rows.push(ChapterRowData {
-                    idx: i,
-                    name: chapter.name.clone(),
-                    subtitle,
-                    completed,
-                    saved_page: progress.map(|p| p.page).unwrap_or(0),
-                    download,
-                });
-            }
-        }
+        let manga = &self.mangas[manga_idx];
+        let chapters = manga.chapters.as_deref().unwrap_or_default();
         let continue_idx = last_progress
             .as_ref()
-            .and_then(|(chapter, _)| {
-                chapter_list
-                    .as_ref()
-                    .and_then(|list| list.iter().position(|c| &c.name == chapter))
-            })
+            .and_then(|(chapter, _)| chapters.iter().position(|c| &c.name == chapter))
             .unwrap_or(0);
         let continue_page = if last_progress.is_some() {
             last_progress.as_ref().map(|(_, page)| *page).unwrap_or(0)
@@ -5956,8 +5912,7 @@ impl ReaderApp {
         let mut open_request: Option<(usize, usize)> = None;
         let mut download_request: Option<usize> = None;
         let mut delete_chapter_request: Option<usize> = None;
-        let rows_len = rows.len();
-        let can_read = chapters_loaded && !rows.is_empty() && !chapters_loading;
+        let can_read = chapters_loaded && !chapters.is_empty() && !chapters_loading;
         egui::ScrollArea::vertical()
             .id_salt("manga_detail_scroll")
             .auto_shrink([false, false])
@@ -6134,7 +6089,7 @@ impl ReaderApp {
                     });
                 });
                 ui.add_space(4.0);
-                if chapters_loading && rows.is_empty() {
+                if chapters_loading && chapters.is_empty() {
                     ui.add_space(18.0);
                     ui.horizontal(|ui| {
                         ui.add_space(20.0);
@@ -6159,7 +6114,7 @@ impl ReaderApp {
                         );
                     });
                     ui.add_space(18.0);
-                } else if rows.is_empty() {
+                } else if chapters.is_empty() {
                     ui.add_space(18.0);
                     ui.horizontal(|ui| {
                         ui.add_space(20.0);
@@ -6175,27 +6130,28 @@ impl ReaderApp {
                     });
                     ui.add_space(18.0);
                 } else {
-                    for row in &rows {
+                    for (idx, chapter) in chapters.iter().enumerate().rev() {
+                        let progress = self.progress.get(&name, &chapter.name);
+                        let download = self.chapter_download_state(manga, chapter);
                         let (open_clicked, row_action) = chapter_row(
                             ui,
                             &pal,
-                            &row.name,
-                            &row.subtitle,
-                            row.completed,
-                            row.idx,
-                            row.download,
+                            chapter,
+                            progress,
+                            self.loading_pages == Some((manga_idx, idx)),
+                            idx,
+                            download,
                         );
                         match row_action {
-                            Some(ChapterRowAction::Download) => download_request = Some(row.idx),
-                            Some(ChapterRowAction::Delete) => delete_chapter_request = Some(row.idx),
+                            Some(ChapterRowAction::Download) => download_request = Some(idx),
+                            Some(ChapterRowAction::Delete) => delete_chapter_request = Some(idx),
                             None => {}
                         }
                         if open_clicked {
-                            open_request = Some((row.idx, row.saved_page));
+                            open_request = Some((idx, progress.map_or(0, |p| p.page)));
                         }
                     }
                 }
-                let _ = rows_len;
                 ui.add_space(26.0);
             });
         if let Some(chapter_idx) = download_request {
@@ -10153,15 +10109,6 @@ impl ReaderApp {
 // Free helpers used by the Mihon-styled screens
 // ============================================================================================
 
-struct ChapterRowData {
-    idx: usize,
-    name: String,
-    subtitle: String,
-    completed: bool,
-    saved_page: usize,
-    download: Option<DownloadUiState>,
-}
-
 fn screen_top_bar(
     ui: &mut egui::Ui,
     pal: &Palette,
@@ -10230,9 +10177,9 @@ enum ChapterRowAction {
 fn chapter_row(
     ui: &mut egui::Ui,
     pal: &Palette,
-    title: &str,
-    subtitle: &str,
-    completed: bool,
+    chapter: &ChapterUi,
+    progress: Option<&ProgressEntry>,
+    loading: bool,
     row_id: usize,
     download: Option<DownloadUiState>,
 ) -> (bool, Option<ChapterRowAction>) {
@@ -10272,6 +10219,39 @@ fn chapter_row(
             sense,
         ));
     }
+    let row_action = if icon_response.as_ref().is_some_and(|resp| resp.clicked()) {
+        match download {
+            Some(DownloadUiState::Available) | Some(DownloadUiState::Failed) => {
+                Some(ChapterRowAction::Download)
+            }
+            Some(DownloadUiState::Done) => Some(ChapterRowAction::Delete),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    // Keep keyboard and pointer interactions registered even for clipped rows.
+    if !ui.is_rect_visible(rect) {
+        return (main_response.clicked(), row_action);
+    }
+    let completed = progress.is_some_and(progress_is_completed);
+    let subtitle = if chapter.error.is_some() {
+        crate::i18n::t("okunamıyor").to_string()
+    } else if !chapter.pages_loaded {
+        if loading {
+            crate::i18n::t("yükleniyor...").to_string()
+        } else {
+            crate::i18n::t("bölümü açmak için dokun").to_string()
+        }
+    } else if chapter.pages.is_empty() {
+        crate::i18n::t("sayfa yok").to_string()
+    } else if let Some(p) = progress {
+        crate::trf!("{} / {} sayfa", "{} / {} pages", (p.page + 1).min(chapter.pages.len()),
+            chapter.pages.len()
+        )
+    } else {
+        crate::trf!("{} sayfa", "{} pages", chapter.pages.len())
+    };
     let icon_hovered = icon_response.as_ref().is_some_and(|resp| resp.hovered());
     let main_hovered = main_response.hovered();
     if main_hovered || icon_hovered {
@@ -10308,7 +10288,7 @@ fn chapter_row(
     } else {
         pal.on_surface
     };
-    let title_text = ui_theme::ellipsize(ui.ctx(), title, &title_font, max_w);
+    let title_text = ui_theme::ellipsize(ui.ctx(), &chapter.name, &title_font, max_w);
     ui.painter().text(
         egui::pos2(text_x, rect.center().y - 9.0),
         egui::Align2::LEFT_CENTER,
@@ -10317,7 +10297,7 @@ fn chapter_row(
         title_color,
     );
     let sub_font = ui_theme::font_regular(12.5);
-    let sub_text = ui_theme::ellipsize(ui.ctx(), subtitle, &sub_font, max_w);
+    let sub_text = ui_theme::ellipsize(ui.ctx(), &subtitle, &sub_font, max_w);
     ui.painter().text(
         egui::pos2(text_x, rect.center().y + 11.0),
         egui::Align2::LEFT_CENTER,
@@ -10411,17 +10391,6 @@ fn chapter_row(
     if clickable_hover {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    let row_action = if icon_response.as_ref().is_some_and(|resp| resp.clicked()) {
-        match download {
-            Some(DownloadUiState::Available) | Some(DownloadUiState::Failed) => {
-                Some(ChapterRowAction::Download)
-            }
-            Some(DownloadUiState::Done) => Some(ChapterRowAction::Delete),
-            _ => None,
-        }
-    } else {
-        None
-    };
     (main_response.clicked(), row_action)
 }
 
@@ -12081,6 +12050,19 @@ mod tests {
         assert!(progress.contains(&(3, 3)));
         assert!(!staging.exists(), "staging must be removed after the CBZ is built");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn recent_sort_uses_latest_activity_across_chapters_in_the_filtered_library() {
+        let mut progress = Progress::default();
+        for (book, chapter, at) in [("A", "2", 10), ("A", "1", 50), ("B", "4", 30), ("C", "3", 60)] {
+            progress.entries.insert(
+                (book.to_owned(), chapter.to_owned()),
+                ProgressEntry { page: 1, total: 10, at },
+            );
+        }
+        let latest = progress.latest_for_titles(["A", "B", "Unread"].into_iter());
+        assert_eq!(latest, HashMap::from([("A", 50), ("B", 30), ("Unread", 0)]));
     }
 
     #[test]
