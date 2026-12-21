@@ -1209,6 +1209,7 @@ struct ReaderApp {
     webtoon_zoom: f32,
     webtoon_session: u64,
     download_root: PathBuf,
+    folder: storage::Folder,
     downloaded: HashMap<(String, String), PathBuf>,
     download_progress: HashMap<(String, String), (usize, usize)>,
     download_errors: HashMap<(String, String), String>,
@@ -1227,6 +1228,8 @@ struct ReaderApp {
     key_capture: Option<(BindAction, usize)>,
     captcha: crate::captcha::CaptchaUi,
 }
+
+mod storage;
 
 impl ReaderApp {
     fn new(cc: &eframe::CreationContext<'_>, library: PathBuf, initial_local: Vec<PathBuf>) -> Self {
@@ -1279,11 +1282,7 @@ impl ReaderApp {
         }
 
         let (ext_tx, ext_rx) = mpsc::channel();
-        let download_root = downloads::downloads_root();
-        let mut downloaded = HashMap::new();
-        for item in downloads::scan(&download_root) {
-            downloaded.insert((item.manga, item.chapter), item.path);
-        }
+        let (download_root, folder) = storage::load();
         let repos = extensions::load_repos();
         let installed = extensions::load_installed();
         // Use the cached source lists of installed extensions right away so the source list and
@@ -1400,7 +1399,8 @@ impl ReaderApp {
             webtoon_zoom: WEBTOON_ZOOM_DEFAULT,
             webtoon_session: 0,
             download_root,
-            downloaded,
+            folder,
+            downloaded: HashMap::new(),
             download_progress: HashMap::new(),
             download_errors: HashMap::new(),
             download_queue: VecDeque::new(),
@@ -1417,6 +1417,7 @@ impl ReaderApp {
             key_capture: None,
             captcha: crate::captcha::start(cc.egui_ctx.clone()),
         };
+        if !app.folder.unavailable { app.rescan_downloads(); }
         app.reload_library();
         app.rebuild_online_sources();
         // Debug/testing hook (used by offscreen smoke tests and UI screenshots).
@@ -4001,6 +4002,11 @@ impl ReaderApp {
             };
             let key = (job.manga.clone(), job.chapter.clone());
             if self.download_active.contains_key(&key) {
+                continue;
+            }
+            if self.folder.unavailable || (self.download_root != downloads::downloads_root() && !self.download_root.is_dir()) {
+                self.folder.unavailable = true;
+                self.download_errors.insert(key, "Download folder unavailable. Check Settings → Downloads.".into());
                 continue;
             }
             let cancel = Arc::new(AtomicBool::new(false));
@@ -8430,6 +8436,9 @@ impl ReaderApp {
             self.more_page = MorePage::Root;
             return;
         }
+        if self.folder.unavailable || self.folder.notice.is_some() {
+            self.folder_controls(ui, &pal);
+        }
         let downloaded_count = self.downloaded.len();
         if can_clear {
             ui.add_space(4.0);
@@ -8927,7 +8936,6 @@ impl ReaderApp {
         let mut nsfw = self.show_nsfw;
         let mut refresh_library = false;
         let library_path = self.library.to_string_lossy().into_owned();
-        let download_path = self.download_root.display().to_string();
         let mut concurrency = self.settings.download_concurrency;
         let mut connections = self.settings.download_connections;
         let mut language = self.settings.language;
@@ -9206,11 +9214,7 @@ impl ReaderApp {
                             .color(pal.primary),
                     );
                     ui.add_space(4.0);
-                    ui.label(
-                        egui::RichText::new(crate::trf!("İndirme klasörü: {download_path}", "Download folder: {download_path}"))
-                            .font(ui_theme::font_regular(11.5))
-                            .color(pal.on_surface_variant),
-                    );
+                    self.folder_controls(ui, &pal);
                 });
                 ui.add_space(10.0);
                 settings_section_label(ui, &pal, crate::i18n::t("Klavye kısayolları"));
@@ -11361,6 +11365,7 @@ fn run_download_job(
     cancel: Arc<AtomicBool>,
     connections: usize,
 ) -> DownloadOutcome {
+    let root_was_present = root.is_dir();
     let is_canceled = || cancel.load(Ordering::Relaxed);
     if is_canceled() {
         return DownloadOutcome::Canceled;
@@ -11432,6 +11437,9 @@ fn run_download_job(
     }
     if is_canceled() {
         return DownloadOutcome::Canceled;
+    }
+    if root_was_present && !root.is_dir() {
+        return DownloadOutcome::Done(Err("Download drive is unavailable. Reconnect it and retry.".into()));
     }
     let path = downloads::chapter_path(root, &job.manga, &job.chapter);
     match downloads::write_cbz_from_staging(&path, &staging, total) {
@@ -11552,6 +11560,18 @@ impl eframe::App for ReaderApp {
             }
         }
         self.poll_extensions(ctx);
+        self.poll_folder(ctx);
+        if self.changing_folder() {
+            if ctx.input(|i| i.viewport().close_requested()) { ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose); }
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(ui.available_height() * 0.4);
+                    ui.spinner();
+                    ui.label(crate::trf!("İndirme klasörü değiştiriliyor…", "Changing download folder…"));
+                });
+            });
+            return;
+        }
         self.pump_downloads(ctx);
         if self.tab != Tab::History {
             self.history_confirm = None;

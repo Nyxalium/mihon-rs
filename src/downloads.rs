@@ -5,6 +5,7 @@
 //! (`<>:"/\|?*%` and control characters) so the original manga/chapter names can be recovered
 //! when the downloads folder is scanned on the next start.
 
+pub mod location;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -101,20 +102,23 @@ pub struct DownloadedFile {
 
 /// Lists all downloaded chapter CBZ files, sorted by manga/chapter name.
 pub fn scan(root: &Path) -> Vec<DownloadedFile> {
-    let mut out = Vec::new();
-    let Ok(manga_dirs) = fs::read_dir(root) else {
-        return out;
-    };
-    for manga_entry in manga_dirs.flatten() {
-        let manga_path = manga_entry.path();
-        if !manga_path.is_dir() {
-            continue;
+    try_scan(root).unwrap_or_else(|e| {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            eprintln!("Cannot scan {}: {e}", root.display());
         }
+        Vec::new()
+    })
+}
+
+pub fn try_scan(root: &Path) -> std::io::Result<Vec<DownloadedFile>> {
+    let mut out = Vec::new();
+    for manga_entry in fs::read_dir(root)? {
+        let manga_entry = manga_entry?;
+        if !manga_entry.file_type()?.is_dir() { continue; }
         let manga = decode_name(&manga_entry.file_name().to_string_lossy());
-        let Ok(files) = fs::read_dir(&manga_path) else {
-            continue;
-        };
-        for file_entry in files.flatten() {
+        for file_entry in fs::read_dir(manga_entry.path())? {
+            let file_entry = file_entry?;
+            if !file_entry.file_type()?.is_file() { continue; }
             let path = file_entry.path();
             if !path
                 .extension()
@@ -143,7 +147,7 @@ pub fn scan(root: &Path) -> Vec<DownloadedFile> {
             .cmp(&b.manga.to_lowercase())
             .then_with(|| a.chapter.cmp(&b.chapter))
     });
-    out
+    Ok(out)
 }
 
 fn guess_extension(bytes: &[u8]) -> &'static str {
@@ -155,6 +159,20 @@ fn guess_extension(bytes: &[u8]) -> &'static str {
     }
 }
 
+fn new_archive(path: &Path) -> Result<(PathBuf, File), String> {
+    if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        if !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+            return Err("Unsafe chapter directory".into());
+        }
+    }
+    let tmp = path.with_extension("cbz.part");
+    if tmp.symlink_metadata().is_ok_and(|m| m.is_file()) {
+        fs::remove_file(&tmp).map_err(|e| e.to_string())?;
+    }
+    let file = File::create_new(&tmp).map_err(|e| crate::trf!("geçici dosya açılamadı: {e}", "could not open temporary file: {e}"))?;
+    Ok((tmp, file))
+}
+
 /// Writes page images into a CBZ archive at `path` (atomically via a `.part` file).
 pub fn write_cbz(path: &Path, pages: &[Vec<u8>]) -> Result<u64, String> {
     if pages.is_empty() {
@@ -163,8 +181,7 @@ pub fn write_cbz(path: &Path, pages: &[Vec<u8>]) -> Result<u64, String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| crate::trf!("klasör oluşturulamadı: {e}", "could not create folder: {e}"))?;
     }
-    let tmp = path.with_extension("cbz.part");
-    let file = File::create(&tmp).map_err(|e| crate::trf!("geçici dosya açılamadı: {e}", "could not open temporary file: {e}"))?;
+    let (tmp, file) = new_archive(path)?;
     let mut zip = ZipWriter::new(file);
     let options = SimpleFileOptions::default()
         .compression_method(CompressionMethod::Stored)
@@ -293,8 +310,7 @@ pub fn write_cbz_from_staging(path: &Path, dir: &Path, total: usize) -> Result<u
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| crate::trf!("klasör oluşturulamadı: {e}", "could not create folder: {e}"))?;
     }
-    let tmp = path.with_extension("cbz.part");
-    let file = File::create(&tmp).map_err(|e| crate::trf!("geçici dosya açılamadı: {e}", "could not open temporary file: {e}"))?;
+    let (tmp, file) = new_archive(path)?;
     let mut zip = ZipWriter::new(file);
     let options = SimpleFileOptions::default()
         .compression_method(CompressionMethod::Stored)
@@ -335,7 +351,7 @@ pub fn clear_staging(dir: &Path) {
 }
 
 pub fn remove_download(path: &Path) -> Result<(), String> {
-    if path.exists() {
+    if path.try_exists().map_err(|e| e.to_string())? {
         fs::remove_file(path).map_err(|e| crate::trf!("dosya silinemedi: {e}", "could not delete file: {e}"))?;
     }
     if let Some(parent) = path.parent() {
