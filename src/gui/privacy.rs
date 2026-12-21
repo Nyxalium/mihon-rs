@@ -158,6 +158,7 @@ impl ReaderApp {
         self.pending_history_open = None;
         self.progress = next;
         self.history_meta = meta;
+        self.desktop.reset_history();
         Ok(())
     }
 }

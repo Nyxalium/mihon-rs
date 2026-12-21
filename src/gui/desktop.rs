@@ -17,6 +17,9 @@ pub(super) struct Desktop {
     route: Option<Route>,
     changed_at: f64,
     pane_changed_at: f64,
+    history_query: String,
+    history_view: history::HistoryView,
+    history_sections: HashMap<String, history::Expansion>,
     collapsed: bool,
 }
 
@@ -158,6 +161,13 @@ fn tab(ui: &mut Ui, p: &Palette, label: &str, active: bool, reduce: bool) -> boo
 fn divider(ui: &mut Ui, p: &Palette) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.), Sense::hover());
     ui.painter().rect_filled(r, 0., p.outline_variant);
+}
+
+impl Desktop {
+    pub(super) fn reset_history(&mut self) {
+        self.history_query.clear();
+        self.history_sections.clear();
+    }
 }
 
 fn nav_item(
