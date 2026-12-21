@@ -1181,16 +1181,14 @@ struct ReaderApp {
     online_results: Vec<SearchResult>,
     online_error: Option<String>,
     online_search_gen: u64,
-    browse_lang: String,
     browse_lang_open: bool,
-    ext_lang: String,
     ext_lang_open: bool,
     global_query: String,
     global_active: bool,
     global_searching: bool,
     global_gen: u64,
     global_query_used: String,
-    global_lang_used: String,
+    global_lang_used: Vec<String>,
     global_sources: Vec<usize>,
     global_results: Vec<GlobalSourceDone>,
     global_error: Option<String>,
@@ -1372,16 +1370,14 @@ impl ReaderApp {
             online_results: Vec::new(),
             online_error: None,
             online_search_gen: 0,
-            browse_lang: String::new(),
             browse_lang_open: false,
-            ext_lang: String::new(),
             ext_lang_open: false,
             global_query: String::new(),
             global_active: false,
             global_searching: false,
             global_gen: 0,
             global_query_used: String::new(),
-            global_lang_used: String::new(),
+            global_lang_used: Vec::new(),
             global_sources: Vec::new(),
             global_results: Vec::new(),
             global_error: None,
@@ -6673,6 +6669,7 @@ impl ReaderApp {
             // Only extensions without a cached source list start the Java worker here.
             self.refresh_apk_sources(ctx);
         }
+        let mut selected = self.settings.reading_languages();
         struct SourceRow {
             name: String,
             lang: String,
@@ -6710,30 +6707,6 @@ impl ReaderApp {
             });
             return;
         }
-        // Languages present in the source list (counts per language code).
-        let mut counts: HashMap<String, usize> = HashMap::new();
-        for source in &self.online_sources {
-            let key = source.lang.trim().to_lowercase();
-            if !key.is_empty() {
-                *counts.entry(key).or_insert(0) += 1;
-            }
-        }
-        let mut lang_counts: Vec<(String, usize)> = counts.into_iter().collect();
-        lang_counts.sort_by(|a, b| {
-            language_priority(&a.0)
-                .cmp(&language_priority(&b.0))
-                .then_with(|| language_display_name(&a.0).cmp(&language_display_name(&b.0)))
-                .then_with(|| a.0.cmp(&b.0))
-        });
-        let mut selected_lang = self.browse_lang.trim().to_lowercase();
-        if !selected_lang.is_empty()
-            && !lang_counts
-                .iter()
-                .any(|(lang, _)| lang.eq_ignore_ascii_case(&selected_lang))
-        {
-            selected_lang.clear();
-        }
-        // Global search bar across every source of the selected language.
         ui.add_space(2.0);
         let mut search_now = false;
         ui.horizontal(|ui| {
@@ -6743,7 +6716,7 @@ impl ReaderApp {
                 ui,
                 &pal,
                 &mut self.global_query,
-                crate::i18n::t("Tüm kaynaklarda manga ara..."),
+                &crate::trf!("Manga ara...", "Search manga..."),
                 field_w,
             );
             let enter = (resp.lost_focus() || resp.has_focus())
@@ -6764,52 +6737,30 @@ impl ReaderApp {
             }
         });
         ui.add_space(6.0);
-        let mut lang_open = self.browse_lang_open;
-        let mut selected_value = selected_lang.clone();
         ui.horizontal(|ui| {
             ui.add_space(16.0);
-            language_select(
-                ui,
-                &pal,
-                "browse",
-                &mut selected_value,
-                &lang_counts,
-                total_sources,
-                224.0,
-                &mut lang_open,
-            );
+            if language_select(
+                ui, &pal, "browse", &mut selected, &mut self.browse_lang_open,
+                || {
+                    let mut counts = HashMap::new();
+                    for source in &self.online_sources {
+                        *counts.entry(source.lang.trim().to_ascii_lowercase()).or_default() += 1;
+                    }
+                    (total_sources, counts)
+                },
+            ) {
+                self.settings.reading_languages = Some(selected.clone());
+                self.settings.save();
+            }
             ui.add_space(12.0);
-            let scope_hint = if selected_value.is_empty() {
-                crate::i18n::t("Tüm kaynaklarda arama").to_string()
-            } else {
-                crate::trf!(
-                    "{} kaynaklarda arama",
-                    "Search in {} sources",
-                    language_display_name(&selected_value)
-                )
-            };
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(scope_hint)
-                        .font(ui_theme::font_regular(12.5))
-                        .color(pal.on_surface_variant),
-                )
-                .truncate(),
-            );
+            ui.label(egui::RichText::new(crate::trf!("Okuma dilleri", "Reading languages"))
+                .font(ui_theme::font_regular(12.5))
+                .color(pal.on_surface_variant));
         });
-        self.browse_lang_open = lang_open;
-        let mut lang_changed = false;
-        if selected_value != selected_lang {
-            selected_lang = selected_value;
-            lang_changed = true;
-        }
-        if self.browse_lang != selected_lang {
-            self.browse_lang = selected_lang.clone();
-            lang_changed = true;
-        }
-        if search_now {
-            self.start_global_search(ctx);
-        } else if lang_changed && self.global_active && !self.global_query.trim().is_empty() {
+        // Wait until the menu closes before issuing a new query for a multi-selection.
+        if search_now
+            || (self.global_active && !self.browse_lang_open && self.global_lang_used != selected)
+        {
             self.start_global_search(ctx);
         }
         if self.global_active {
@@ -6820,10 +6771,7 @@ impl ReaderApp {
             .online_sources
             .iter()
             .enumerate()
-            .filter(|(_, source)| {
-                selected_lang.is_empty()
-                    || source.lang.trim().eq_ignore_ascii_case(&selected_lang)
-            })
+            .filter(|(_, source)| language_matches(&selected, &source.lang))
             .map(|(orig_idx, source)| {
                 let pkg = match &source.kind {
                     OnlineSourceKind::Apk { pkg, .. } => Some(pkg.clone()),
@@ -6849,12 +6797,11 @@ impl ReaderApp {
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             ui.add_space(18.0);
-            let summary = if selected_lang.is_empty() {
-                crate::trf!("Kaynaklar  •  {}", "Sources  •  {}", sources.len())
+            let summary = if sources.is_empty() {
+                crate::trf!("Bu dillerde kaynak yok. Okuma dillerini değiştirin veya bir uzantı yükleyin.",
+                    "No sources for these languages. Change reading languages or install an extension.")
             } else {
-                crate::trf!("Kaynaklar  •  {}  •  {}", "Sources  •  {}  •  {}", language_display_name(&selected_lang),
-                    sources.len()
-                )
+                crate::trf!("Kaynaklar  •  {}", "Sources  •  {}", sources.len())
             };
             ui.label(
                 egui::RichText::new(summary)
@@ -6865,7 +6812,7 @@ impl ReaderApp {
         ui.add_space(4.0);
         let mut clicked: Option<usize> = None;
         egui::ScrollArea::vertical()
-            .id_salt(("sources_scroll", selected_lang.as_str()))
+            .id_salt(("sources_scroll", &selected))
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.add_space(2.0);
@@ -7004,8 +6951,7 @@ impl ReaderApp {
         self.global_sources.clear();
         self.global_error = None;
         self.global_query_used = query.clone();
-        let selected_lang = self.browse_lang.trim().to_lowercase();
-        self.global_lang_used = selected_lang.clone();
+        self.global_lang_used = self.settings.reading_languages();
         self.global_active = true;
         self.browse_lang_open = false;
         if query.is_empty() {
@@ -7013,7 +6959,7 @@ impl ReaderApp {
             self.global_error = Some(crate::i18n::t("Arama için bir manga adı yazın.").to_string());
             return;
         }
-        let indices = global_search_source_indices(&self.online_sources, &selected_lang);
+        let indices = global_search_source_indices(&self.online_sources, &self.global_lang_used);
         self.global_sources = indices.clone();
         self.global_searching = !indices.is_empty();
         if indices.is_empty() {
@@ -7100,11 +7046,7 @@ impl ReaderApp {
         let done_count = self.global_results.len();
         let total_sources = self.global_sources.len();
         let searching = self.global_searching;
-        let lang_name = if self.global_lang_used.is_empty() {
-            crate::i18n::t("Tümü").to_string()
-        } else {
-            language_display_name(&self.global_lang_used)
-        };
+        let lang_name = language_selection_name(&self.global_lang_used);
         let summary = if searching {
             crate::trf!("{lang_name}  •  {done_count}/{total_sources} kaynak tarandı  •  {total_results} sonuç", "{lang_name}  •  {done_count}/{total_sources} sources searched  •  {total_results} results")
         } else if errors > 0 {
@@ -8080,60 +8022,41 @@ impl ReaderApp {
             });
         }
         ui.add_space(4.0);
-        // Language selector derived from the loaded repository catalogs (TR, EN, ALL first).
-        let mut counts: HashMap<String, usize> = HashMap::new();
-        for list in self.catalogs.values() {
-            for extension in list {
-                if !self.show_nsfw && extension.content_warning.is_nsfw() {
-                    continue;
-                }
-                let key = extension.lang.trim().to_lowercase();
-                if !key.is_empty() {
-                    *counts.entry(key).or_insert(0) += 1;
-                }
-            }
-        }
-        let mut langs: Vec<(String, usize)> = counts.into_iter().collect();
-        langs.sort_by(|a, b| {
-            language_priority(&a.0)
-                .cmp(&language_priority(&b.0))
-                .then_with(|| language_display_name(&a.0).cmp(&language_display_name(&b.0)))
-                .then_with(|| a.0.cmp(&b.0))
+        let mut selected = self.settings.reading_languages();
+        ui.horizontal(|ui| {
+            ui.add_space(16.0);
+            ui.label(egui::RichText::new(crate::trf!("Okuma dilleri", "Reading languages"))
+                .font(ui_theme::font_medium(12.5))
+                .color(pal.on_surface_variant));
         });
-        let mut ext_lang = self.ext_lang.trim().to_lowercase();
-        if !ext_lang.is_empty() && !langs.iter().any(|(lang, _)| lang == &ext_lang) {
-            ext_lang.clear();
-        }
-        {
-            let total: usize = langs.iter().map(|(_, count)| *count).sum();
-            ui.horizontal(|ui| {
-                ui.add_space(16.0);
-                ui.label(
-                    egui::RichText::new(crate::i18n::t("Dil"))
-                        .font(ui_theme::font_medium(12.5))
-                        .color(pal.on_surface_variant),
-                );
-            });
-            ui.add_space(2.0);
-            let mut lang_open = self.ext_lang_open;
-            ui.horizontal(|ui| {
-                ui.add_space(16.0);
-                language_select(
-                    ui,
-                    pal,
-                    "ext",
-                    &mut ext_lang,
-                    &langs,
-                    total,
-                    224.0,
-                    &mut lang_open,
-                );
-            });
-            self.ext_lang_open = lang_open;
-            if self.ext_lang != ext_lang {
-                self.ext_lang = ext_lang;
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            ui.add_space(16.0);
+            if language_select(
+                ui, pal, "ext", &mut selected, &mut self.ext_lang_open,
+                || {
+                    let mut counts = HashMap::new();
+                    let mut packages = HashSet::new();
+                    let mut seen = HashSet::new();
+                    for extension in self.catalogs.values().flatten() {
+                        if !self.show_nsfw && extension.content_warning.is_nsfw() {
+                            continue;
+                        }
+                        packages.insert(&extension.pkg_name);
+                        for lang in extension.languages() {
+                            let code = lang.to_ascii_lowercase();
+                            if seen.insert((&extension.pkg_name, code.clone())) {
+                                *counts.entry(code).or_default() += 1;
+                            }
+                        }
+                    }
+                    (packages.len(), counts)
+                },
+            ) {
+                self.settings.reading_languages = Some(selected.clone());
+                self.settings.save();
             }
-        }
+        });
         ui.add_space(4.0);
         {
             let show_nsfw = &mut self.show_nsfw;
@@ -8149,7 +8072,7 @@ impl ReaderApp {
             });
         }
         ui.add_space(2.0);
-        let (install_request, uninstall_request) = self.catalog_ui(ui, ctx, pal);
+        let (install_request, uninstall_request) = self.catalog_ui(ui, ctx, pal, &selected);
         if let Some(extension) = install_request {
             self.install_extension(ctx, &extension);
         }
@@ -8163,30 +8086,21 @@ impl ReaderApp {
         ui: &mut egui::Ui,
         ctx: &egui::Context,
         pal: &Palette,
+        selected: &[String],
     ) -> (Option<AvailableExtension>, Option<String>) {
         let mut uninstall_request: Option<String> = None;
         let mut install_pkg: Option<String> = None;
         let entries = packages::CatalogRow::collect(
             &self.repos, &self.catalogs, &self.installed,
-            &self.ext_filter, &self.ext_lang, self.show_nsfw,
+            &self.ext_filter, selected, self.show_nsfw,
         );
         let loading = self.repo_loading.len();
-        let mut summary = if self.ext_lang.is_empty() {
-            crate::trf!(
-                "{} uzantı  •  {} yüklü",
-                "{} extensions  •  {} installed",
-                entries.len(),
-                self.installed.len()
-            )
-        } else {
-            crate::trf!(
-                "{}  •  {} uzantı  •  {} yüklü",
-                "{}  •  {} extensions  •  {} installed",
-                language_badge(&self.ext_lang),
-                entries.len(),
-                self.installed.len()
-            )
-        };
+        let mut summary = crate::trf!(
+            "{} uzantı  •  {} yüklü",
+            "{} extensions  •  {} installed",
+            entries.len(),
+            self.installed.len()
+        );
         if loading > 0 {
             summary.push_str(&crate::trf!(
                 "  •  {loading} depo yükleniyor",
@@ -10473,18 +10387,29 @@ fn language_display_name(code: &str) -> String {
     name.to_string()
 }
 
+fn language_matches(selected: &[String], lang: &str) -> bool {
+    selected.is_empty() || selected.iter().any(|code| code.eq_ignore_ascii_case(lang.trim()))
+}
+
+fn language_selection_name(selected: &[String]) -> String {
+    match selected {
+        [] => crate::i18n::t("Tümü").to_string(),
+        [code] => language_display_name(code),
+        _ => selected.join(", ").to_uppercase(),
+    }
+}
+
 /// Picks the sources searched by the Göz At global search:
-/// - with a language selected: every source of that language;
+/// - with languages selected: every source matching any of them;
 /// - with "Tümü": every script source plus one source per APK extension (preferring the
 ///   multi-language source, then Turkish, then English) so the per-language MangaDex sources do
 ///   not run the same query dozens of times.
-fn global_search_source_indices(sources: &[OnlineSource], lang: &str) -> Vec<usize> {
-    let lang = lang.trim().to_lowercase();
-    if !lang.is_empty() {
+fn global_search_source_indices(sources: &[OnlineSource], selected: &[String]) -> Vec<usize> {
+    if !selected.is_empty() {
         return sources
             .iter()
             .enumerate()
-            .filter(|(_, source)| source.lang.trim().eq_ignore_ascii_case(&lang))
+            .filter(|(_, source)| language_matches(selected, &source.lang))
             .map(|(index, _)| index)
             .collect();
     }
@@ -10522,29 +10447,18 @@ fn language_select(
     ui: &mut egui::Ui,
     pal: &Palette,
     menu_key: &str,
-    selected: &mut String,
-    langs: &[(String, usize)],
-    total: usize,
-    width: f32,
+    selected: &mut Vec<String>,
     open: &mut bool,
+    counts: impl FnOnce() -> (usize, HashMap<String, usize>),
 ) -> bool {
+    let width: f32 = 224.0;
     let mut changed = false;
-    let sel_lower = selected.trim().to_lowercase();
-    let sel_count = langs
-        .iter()
-        .find(|(lang, _)| lang.eq_ignore_ascii_case(&sel_lower))
-        .map(|(_, count)| *count);
-    let button_label = if sel_lower.is_empty() {
-        crate::i18n::t("Tümü").to_string()
-    } else {
-        language_display_name(&sel_lower)
+    let button_label = language_selection_name(selected);
+    let badge = match selected.as_slice() {
+        [] => crate::i18n::t("TÜM").to_string(),
+        [lang] => language_badge(lang),
+        _ => selected.len().to_string(),
     };
-    let badge = if sel_lower.is_empty() {
-        crate::i18n::t("TÜM").to_string()
-    } else {
-        language_badge(&sel_lower)
-    };
-    let count_text = sel_count.unwrap_or(total).to_string();
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 40.0), egui::Sense::click());
     let hovered = response.hovered();
     let bg = if *open || hovered { pal.surface_high } else { pal.surface_low };
@@ -10579,21 +10493,8 @@ fn language_select(
         [egui::pos2(chev_x, chev_y + 2.5), egui::pos2(chev_x + 4.5, chev_y - 2.0)],
         chev_stroke,
     );
-    let count_font = ui_theme::font_regular(12.0);
-    ui.painter().text(
-        egui::pos2(chev_x - 12.0, rect.center().y),
-        egui::Align2::RIGHT_CENTER,
-        &count_text,
-        count_font.clone(),
-        pal.on_surface_variant,
-    );
-    let count_w = ui
-        .painter()
-        .layout_no_wrap(count_text, count_font, pal.on_surface_variant)
-        .size()
-        .x;
     let text_left = badge_center.x + 20.0;
-    let text_right = chev_x - 18.0 - count_w - 8.0;
+    let text_right = chev_x - 18.0;
     let max_w = (text_right - text_left).max(30.0);
     let label_font = ui_theme::font_medium(14.0);
     let label = ui_theme::ellipsize(ui.ctx(), &button_label, &label_font, max_w);
@@ -10623,6 +10524,14 @@ fn language_select(
         .data(|data| data.get_temp::<u64>(scroll_gen_id).unwrap_or(0));
 
     if *open {
+        // Keep selected languages available even if a repository is loading or has no matches.
+        let (total, mut counts) = counts();
+        counts.remove("");
+        for lang in selected.iter() {
+            counts.entry(lang.clone()).or_default();
+        }
+        let mut langs: Vec<_> = counts.into_iter().collect();
+        langs.sort_by_cached_key(|(lang, _)| (language_priority(lang), language_display_name(lang)));
         let screen = ui.ctx().screen_rect();
         let popup_w = width.max(272.0).min(screen.width() - 16.0);
         let pos = egui::pos2(
@@ -10631,7 +10540,6 @@ fn language_select(
         );
         let max_h = (screen.bottom() - pos.y - 12.0).clamp(160.0, 360.0);
         let mut pick: Option<String> = None;
-        let mut close = false;
         let area_id = ui.make_persistent_id(("lang_menu", menu_key));
         let area_resp = egui::Area::new(area_id)
             .order(egui::Order::Foreground)
@@ -10657,7 +10565,7 @@ fn language_select(
                             .auto_shrink([false, true])
                             .show(ui, |ui| {
                                 let row_w = ui.available_width().max(200.0);
-                                let mut draw_row = |ui: &mut egui::Ui,
+                                let draw_row = |ui: &mut egui::Ui,
                                                     label: &str,
                                                     code: &str,
                                                     count: usize,
@@ -10733,8 +10641,13 @@ fn language_select(
                                         count_font,
                                         count_color,
                                     );
+                                    if selected_row {
+                                        let center = egui::pos2(row_rect.right() - cw - 28.0, row_rect.center().y);
+                                        ui_theme::paint_icon(ui.painter(), egui::Rect::from_center_size(
+                                            center, egui::vec2(16.0, 16.0)), Icon::Check, fg, 1.8);
+                                    }
                                     let name_font = ui_theme::font_medium(13.5);
-                                    let max_w = (row_rect.width() - 44.0 - 12.0 - cw - 24.0).max(40.0);
+                                    let max_w = (row_rect.width() - 44.0 - 12.0 - cw - 36.0).max(40.0);
                                     let name = ui_theme::ellipsize(ui.ctx(), label, &name_font, max_w);
                                     ui.painter().text(
                                         egui::pos2(row_rect.left() + 40.0, row_rect.center().y),
@@ -10748,11 +10661,11 @@ fn language_select(
                                     }
                                     row_resp.clicked()
                                 };
-                                if draw_row(ui, crate::i18n::t("Tümü"), crate::i18n::t("TÜM"), total, sel_lower.is_empty()) {
+                                if draw_row(ui, crate::i18n::t("Tümü"), crate::i18n::t("TÜM"), total, selected.is_empty()) {
                                     pick = Some(String::new());
                                 }
-                                for (lang, count) in langs {
-                                    let active = sel_lower.eq_ignore_ascii_case(lang);
+                                for (lang, count) in &langs {
+                                    let active = selected.contains(lang);
                                     if draw_row(
                                         ui,
                                         &language_display_name(lang),
@@ -10768,25 +10681,20 @@ fn language_select(
             });
         let popup_rect = area_resp.response.rect;
         if let Some(value) = pick {
-            if *selected != value {
-                *selected = value;
-                changed = true;
+            if value.is_empty() {
+                selected.clear();
+                *open = false;
+            } else if let Some(index) = selected.iter().position(|lang| *lang == value) {
+                selected.remove(index);
+            } else {
+                selected.push(value);
             }
-            close = true;
+            changed = true;
         }
-        if !close {
-            let clicked_outside = ui.ctx().input(|i| {
-                i.pointer.any_click()
-                    && i.pointer
-                        .interact_pos()
-                        .is_some_and(|pos| !popup_rect.contains(pos) && !rect.contains(pos))
-            });
-            let esc = ui.ctx().input(|i| i.key_pressed(egui::Key::Escape));
-            if clicked_outside || esc {
-                close = true;
-            }
-        }
-        if close {
+        if ui.ctx().input(|i| {
+            i.key_pressed(egui::Key::Escape) || (i.pointer.any_click()
+                && i.pointer.interact_pos().is_some_and(|pos| !popup_rect.contains(pos) && !rect.contains(pos)))
+        }) {
             *open = false;
         }
     }
@@ -12041,17 +11949,21 @@ mod tests {
             test_source("apk:golge:0", "tr", Some("golge")),
             test_source("apk:golge:1", "en", Some("golge")),
         ];
-        assert_eq!(global_search_source_indices(&sources, "TR"), vec![2, 5]);
-        assert_eq!(global_search_source_indices(&sources, "en"), vec![0, 3, 6]);
-        assert_eq!(global_search_source_indices(&sources, "es"), vec![4]);
-        assert_eq!(global_search_source_indices(&sources, ""), vec![0, 1, 5]);
-        assert!(global_search_source_indices(&sources, "ja").is_empty());
+        assert_eq!(global_search_source_indices(&sources, &["TR".into()]), vec![2, 5]);
+        assert_eq!(global_search_source_indices(&sources, &["en".into()]), vec![0, 3, 6]);
+        assert_eq!(global_search_source_indices(&sources, &["es".into()]), vec![4]);
+        assert_eq!(global_search_source_indices(&sources, &[]), vec![0, 1, 5]);
+        assert!(global_search_source_indices(&sources, &["ja".into()]).is_empty());
+        assert_eq!(
+            global_search_source_indices(&sources, &["en".into(), "es".into()]),
+            vec![0, 3, 4, 6]
+        );
         let without_all: Vec<OnlineSource> = sources
             .iter()
             .filter(|source| source.id != "apk:md:0")
             .cloned()
             .collect();
-        assert_eq!(global_search_source_indices(&without_all, ""), vec![0, 1, 4]);
+        assert_eq!(global_search_source_indices(&without_all, &[]), vec![0, 1, 4]);
     }
 
     #[test]

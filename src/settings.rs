@@ -365,6 +365,8 @@ fn parse_bool_setting(value: &str) -> Option<bool> {
 pub struct AppSettings {
     /// UI language (default Turkish; older settings files without this key stay Turkish).
     pub language: UiLanguage,
+    /// None follows the interface language. An explicit empty list means all languages.
+    pub reading_languages: Option<Vec<String>>,
     /// Dark theme on/off (default dark).
     pub dark_theme: bool,
     /// Accent color (default Mihon blue).
@@ -394,6 +396,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             language: UiLanguage::Turkish,
+            reading_languages: None,
             dark_theme: true,
             accent: AccentColor::Blue,
             oled_black: false,
@@ -415,6 +418,10 @@ fn settings_path() -> Option<PathBuf> {
 }
 
 impl AppSettings {
+    pub fn reading_languages(&self) -> Vec<String> {
+        self.reading_languages.clone().unwrap_or_else(|| vec![self.language.code().to_owned()])
+    }
+
     pub fn load() -> Self {
         let Some(path) = settings_path() else {
             return Self::default();
@@ -446,6 +453,17 @@ impl AppSettings {
                 if let Some(language) = UiLanguage::from_setting(value) {
                     settings.language = language;
                 }
+                continue;
+            }
+            if key == "reading_languages" {
+                let mut codes = Vec::new();
+                for code in value.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    let code = code.to_ascii_lowercase();
+                    if !codes.contains(&code) {
+                        codes.push(code);
+                    }
+                }
+                settings.reading_languages = Some(codes);
                 continue;
             }
             if key == "theme" {
@@ -544,6 +562,9 @@ impl AppSettings {
     pub fn to_text(&self) -> String {
         let mut out = String::new();
         out.push_str(&format!("language={}\n", self.language.code()));
+        if let Some(codes) = &self.reading_languages {
+            out.push_str(&format!("reading_languages={}\n", codes.join(",")));
+        }
         out.push_str(&format!(
             "theme={}\n",
             if self.dark_theme { "dark" } else { "light" }
@@ -595,6 +616,19 @@ impl AppSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reading_languages_follow_ui_until_selected_and_roundtrip_including_all() {
+        let mut settings = AppSettings::from_text("language=en\n");
+        assert_eq!(settings.reading_languages(), ["en"]);
+        settings.language = UiLanguage::Turkish;
+        assert_eq!(AppSettings::from_text(&settings.to_text()).reading_languages(), ["tr"]);
+
+        let selected = AppSettings::from_text("reading_languages=EN, pt-BR,en\nlanguage=tr\n");
+        assert_eq!(AppSettings::from_text(&selected.to_text()).reading_languages(), ["en", "pt-br"]);
+        settings.reading_languages = Some(Vec::new());
+        assert!(AppSettings::from_text(&settings.to_text()).reading_languages().is_empty());
+    }
 
     #[test]
     fn defaults_cover_scroll_and_chapter_keys() {
