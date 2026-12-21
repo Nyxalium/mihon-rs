@@ -103,6 +103,7 @@ pub fn run_with_local(library: PathBuf, initial_local: Vec<PathBuf>) -> Result<(
     .map_err(|e| format!("window error: {e}"))
 }
 
+#[derive(Clone, Copy)]
 struct ProgressEntry {
     page: usize,
     total: usize,
@@ -126,9 +127,14 @@ struct Progress {
     path: Option<PathBuf>,
 }
 
+mod privacy;
+
 impl Progress {
     fn load() -> Self {
-        let path = progress_path();
+        Self::from_path(progress_path())
+    }
+
+    fn from_path(path: Option<PathBuf>) -> Self {
         let mut entries = HashMap::new();
         if let Some(path) = &path {
             if let Ok(text) = fs::read_to_string(path) {
@@ -180,22 +186,6 @@ impl Progress {
             .map(|((_, chapter), entry)| (chapter.clone(), entry.page))
     }
 
-    fn remove(&mut self, manga: &str, chapter: &str) -> bool {
-        let removed = self
-            .entries
-            .remove(&(manga.to_string(), chapter.to_string()))
-            .is_some();
-        if removed {
-            self.save();
-        }
-        removed
-    }
-
-    fn clear(&mut self) {
-        self.entries.clear();
-        self.save();
-    }
-
     fn set(&mut self, manga: &str, chapter: &str, page: usize, total: usize) {
         self.entries.insert(
             (manga.to_string(), chapter.to_string()),
@@ -205,14 +195,19 @@ impl Progress {
                 at: now_ms(),
             },
         );
-        self.save();
+        if let Some(path) = &self.path {
+            // Page turns are frequent. Reserve the synced replacement for explicit deletions.
+            let save = || -> std::io::Result<()> {
+                if let Some(parent) = path.parent() { fs::create_dir_all(parent)?; }
+                fs::write(path, self.to_text())
+            };
+            if let Err(error) = save() {
+                eprintln!("Could not save reading progress: {error}");
+            }
+        }
     }
 
-    fn save(&self) {
-        let Some(path) = &self.path else { return };
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
+    fn to_text(&self) -> String {
         let mut out = String::new();
         for ((manga, chapter), entry) in &self.entries {
             let clean = |s: &str| s.replace(['\t', '\n', '\r'], " ");
@@ -225,7 +220,7 @@ impl Progress {
                 entry.at
             ));
         }
-        let _ = fs::write(path, out);
+        out
     }
 }
 
@@ -278,12 +273,14 @@ fn load_history_meta() -> HashMap<String, HistoryManga> {
 }
 
 fn save_history_meta(meta: &HashMap<String, HistoryManga>) {
-    let Some(path) = history_meta_path() else {
-        return;
-    };
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
+    if let Some(path) = history_meta_path() {
+        if let Err(error) = storage::replace(&path, &history_meta_text(meta)) {
+            eprintln!("Cannot save {}: {error}",path.display());
+        }
     }
+}
+
+fn history_meta_text(meta: &HashMap<String, HistoryManga>) -> String {
     let mut out = String::new();
     for (manga, entry) in meta {
         out.push_str(&format!(
@@ -297,7 +294,7 @@ fn save_history_meta(meta: &HashMap<String, HistoryManga>) {
             clean_tsv_field(&entry.source_label),
         ));
     }
-    let _ = fs::write(path, out);
+    out
 }
 
 /// Persisted entry of an online manga added to the library ("Kütüphaneye ekle").
@@ -364,12 +361,14 @@ fn load_online_library() -> HashMap<String, LibraryManga> {
 }
 
 fn save_online_library(library: &HashMap<String, LibraryManga>) {
-    let Some(path) = online_library_path() else {
-        return;
-    };
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
+    if let Some(path) = online_library_path() {
+        if let Err(error) = storage::replace(&path, &online_library_text(library)) {
+            eprintln!("Cannot save {}: {error}",path.display());
+        }
     }
+}
+
+fn online_library_text(library: &HashMap<String, LibraryManga>) -> String {
     let mut out = String::new();
     for (manga, entry) in library {
         let new_chapters = entry
@@ -392,7 +391,7 @@ fn save_online_library(library: &HashMap<String, LibraryManga>) {
             new_chapters,
         ));
     }
-    let _ = fs::write(path, out);
+    out
 }
 
 /// Compares a freshly fetched chapter list (ascending order) with the entry's last-seen anchor
@@ -936,6 +935,7 @@ enum DeleteConfirm {
 #[derive(Clone)]
 enum HistoryDelete {
     One(String, String),
+    Series(String, String, bool),
     All,
 }
 
@@ -3633,7 +3633,10 @@ impl ReaderApp {
             .chapter_at(chapter_idx)
             .map(|chapter| chapter.name.clone())
             .unwrap_or_default();
-        self.progress.set(&manga_name, &chapter_name, page, total);
+        if progress_entry_is_started(page, total) {
+            self.remember_source(manga_idx);
+            self.progress.set(&manga_name, &chapter_name, page, total);
+        }
     }
 
     fn webtoon_store_texture(&mut self, page: usize, texture: egui::TextureHandle, size: [usize; 2]) {
@@ -3748,7 +3751,10 @@ impl ReaderApp {
         let manga_name = self.mangas[manga_idx].name.clone();
         let chapter_name = chapter.name.clone();
         self.page = page;
-        self.progress.set(&manga_name, &chapter_name, page, total);
+        if progress_entry_is_started(page, total) {
+            self.remember_source(manga_idx);
+            self.progress.set(&manga_name, &chapter_name, page, total);
+        }
         self.load_page(ctx);
         let _ = chapter_idx;
     }
@@ -4632,18 +4638,6 @@ impl ReaderApp {
             return;
         };
         self.library_confirm = None;
-        self.history_meta.insert(
-            result.title.clone(),
-            HistoryManga {
-                source_id: source.id.clone(),
-                online_url: result.url.clone(),
-                author: result.author.clone(),
-                thumbnail: result.thumbnail.clone(),
-                description: source.description.clone(),
-                source_label: source.name.clone(),
-            },
-        );
-        save_history_meta(&self.history_meta);
         // Reuse an already known manga entry (library or previous search session) so the same
         // online manga never appears twice in the library grid.
         let existing = self.mangas.iter().position(|manga| {
@@ -4697,14 +4691,6 @@ impl ReaderApp {
             result.title
         )));
         self.fetch_online_chapters(ctx, manga_idx, source, result.url.clone(), result.title.clone());
-    }
-
-    fn prune_history_meta(&mut self) {
-        let progress = &self.progress;
-        self.history_meta.retain(|manga, _| {
-            progress.entries.keys().any(|(entry_manga, _)| entry_manga == manga)
-        });
-        save_history_meta(&self.history_meta);
     }
 
     /// Opens an History entry at the saved chapter/page. Works for local library manga, downloaded
@@ -4852,20 +4838,11 @@ impl ReaderApp {
         let Some(confirm) = self.history_confirm.clone() else {
             return;
         };
-        let (title, message, confirm_label) = match &confirm {
-            HistoryDelete::One(manga, chapter) => (
-                crate::i18n::t("Geçmişten sil").to_string(),
-                crate::trf!("\"{manga}\" — {chapter} geçmişten silinsin mi?", "Remove \"{manga}\" — {chapter} from history?"),
-                crate::i18n::t("Sil"),
-            ),
-            HistoryDelete::All => {
-                let count = self.progress.entries.len();
-                (
-                    crate::i18n::t("Tüm geçmişi sil").to_string(),
-                    crate::trf!("{count} okuma kaydı geçmişten silinsin mi?", "Remove {count} reading entries from history?"),
-                    crate::i18n::t("Tümünü sil"),
-                )
-            }
+        use storage::tr;
+        let mut choice = confirm.clone();
+        let title = match &confirm {
+            HistoryDelete::All => crate::i18n::t("Tüm geçmişi sil"),
+            _ => tr("Okuma kaydını sil", "Remove reading activity"),
         };
         let mut close = false;
         let mut confirmed = false;
@@ -4881,7 +4858,7 @@ impl ReaderApp {
                     close = true;
                 }
             });
-        let card_w = 380.0_f32.min(ctx.screen_rect().width() - 32.0);
+        let card_w = 492.0_f32.min(ctx.screen_rect().width() - 32.0);
         egui::Area::new(egui::Id::new("hist_confirm_card"))
             .order(egui::Order::Foreground)
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
@@ -4900,19 +4877,47 @@ impl ReaderApp {
                     .show(ui, |ui| {
                         ui.set_width(card_w - 44.0);
                         ui.label(
-                            egui::RichText::new(&title)
+                            egui::RichText::new(title)
                                 .font(ui_theme::font_bold(19.0))
                                 .color(pal.on_surface),
                         );
                         ui.add_space(8.0);
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(&message)
-                                    .font(ui_theme::font_regular(13.5))
-                                    .color(pal.on_surface_variant),
-                            )
-                            .wrap(),
-                        );
+                        let confirm_label = match &confirm {
+                            HistoryDelete::All => {
+                                let count = self.progress.entries.len();
+                                ui.label(crate::trf!("{count} okuma kaydı silinecek. Kitaplık ve indirilenler kalır.", "Delete all {count} reading records and saved history details? Library entries and downloads stay."));
+                                crate::i18n::t("Tümünü sil")
+                            }
+                            HistoryDelete::One(name,chapter) | HistoryDelete::Series(name,chapter,_) => {
+                                ui.label(egui::RichText::new(name).font(ui_theme::font_medium(15.)).color(pal.primary));
+                                ui.add_space(6.);
+                                let mut scope = match confirm { HistoryDelete::One(..) => 0, HistoryDelete::Series(_,_,false) => 1, _=>2 };
+                                let count = self.progress.entries.keys().filter(|(m,_)| m==name).count();
+                                ui.spacing_mut().item_spacing.y = 8.;
+                                ui.spacing_mut().interact_size.y = 23.;
+                                let widgets = &mut ui.visuals_mut().widgets;
+                                for state in [&mut widgets.inactive, &mut widgets.hovered, &mut widgets.active] {
+                                    state.bg_stroke = egui::Stroke::new(1.4, pal.on_surface_variant);
+                                    state.fg_stroke.color = pal.primary;
+                                }
+                                ui.radio_value(&mut scope,0,crate::trf!("Yalnız bu bölüm · {chapter}", "This chapter only · {chapter}"));
+                                ui.radio_value(&mut scope,1,crate::trf!("Bu serinin geçmişi ({count})","All history for this series ({count})"));
+                                ui.radio_value(&mut scope,2,tr("Bu seriyi unut","Forget this series"));
+                                choice = if scope == 0 {HistoryDelete::One(name.clone(),chapter.clone())}
+                                    else { HistoryDelete::Series(name.clone(),chapter.clone(),scope==2) };
+                                ui.add_space(8.);
+                                if scope==2 {
+                                    let n=self.downloaded.keys().filter(|(m,_)| m==name).count();
+                                    ui.colored_label(pal.error, crate::trf!("Geçmiş, çevrimiçi kitaplık kaydı, kapak, geçici veriler ve bu klasördeki indirilen bölümler ({n}) silinir.", "Deletes history, the online library entry, cached cover, partial downloads and all downloaded chapters with this title in the current folder ({n})."));
+                                    ui.label(tr("Yerel kitaplar ve diğer klasörler korunur.","Original local books and other folders stay untouched."));
+                                    tr("Seriyi unut","Forget series")
+                                } else {
+                                    ui.label(tr("Okuma ilerlemesi silinir. Kitaplık ve indirilenler kalır.","Removes saved progress. Library entries and downloads stay."));
+                                    crate::i18n::t("Sil")
+                                }
+                            }
+                        };
+                        if let Some(error)=&self.history_error {ui.colored_label(pal.error,error);}
                         ui.add_space(18.0);
                         ui.horizontal(|ui| {
                             ui.with_layout(
@@ -4952,22 +4957,10 @@ impl ReaderApp {
             close = true;
         }
         if confirmed {
-            match &confirm {
-                HistoryDelete::One(manga, chapter) => {
-                    self.progress.remove(manga, chapter);
-                    self.prune_history_meta();
-                }
-                HistoryDelete::All => {
-                    self.progress.clear();
-                    self.history_meta.clear();
-                    save_history_meta(&self.history_meta);
-                }
-            }
-            close = true;
+            self.history_error = self.erase_history(&choice).err();
+            close = self.history_error.is_none();
         }
-        if close {
-            self.history_confirm = None;
-        }
+        self.history_confirm = if close {None} else {Some(choice)};
     }
 
     fn handle_keys(&mut self, ctx: &egui::Context) {
@@ -6491,7 +6484,7 @@ impl ReaderApp {
         let pal = self.pal();
         let mut clear_all = false;
         let _ = screen_top_bar(ui, &pal, crate::i18n::t("Geçmiş"), false, |ui| {
-            if !self.progress.entries.is_empty()
+            if (!self.progress.entries.is_empty() || !self.history_meta.is_empty())
                 && ui_theme::icon_button(ui, &pal, Icon::Trash, crate::i18n::t("Tüm geçmişi sil")).clicked()
             {
                 clear_all = true;
