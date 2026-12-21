@@ -155,6 +155,7 @@ impl ReaderApp {
             }
         }
         persist_history(&next, &meta)?;
+        self.desktop.reset_continue();
         self.pending_history_open = None;
         self.progress = next;
         self.history_meta = meta;
