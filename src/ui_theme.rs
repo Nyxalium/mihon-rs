@@ -59,6 +59,7 @@ pub struct Palette {
     pub surface_high: Color32,
     pub surface_highest: Color32,
     pub is_dark: bool,
+    pub desktop: bool,
 }
 
 fn c(hex: u32) -> Color32 {
@@ -103,6 +104,7 @@ impl Palette {
             surface_high: c(0x292730),
             surface_highest: c(0x302E38),
             is_dark: true,
+            desktop: false,
         }
     }
 
@@ -139,6 +141,7 @@ impl Palette {
             surface_high: c(0xFCF7FF),
             surface_highest: c(0xFCF7FF),
             is_dark: false,
+            desktop: false,
         }
     }
 
@@ -584,6 +587,7 @@ pub fn wrap_lines(
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Icon {
+    Computer,
     MenuBook,
     Updates,
     History,
@@ -640,6 +644,11 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
         painter.circle_filled(p(x, y), r * scale, color);
     };
     match icon {
+        Icon::Computer => {
+            painter.rect_stroke(Rect::from_min_max(p(2.5, 4.0), p(21.5, 17.0)), 1.6 * scale, stroke);
+            line(&[(12.0, 17.0), (12.0, 20.5)]);
+            line(&[(7.5, 20.5), (16.5, 20.5)]);
+        }
         Icon::MenuBook => {
             closed(&[(3.2, 5.4), (10.4, 6.8), (10.4, 19.6), (3.2, 18.2)]);
             closed(&[(20.8, 5.4), (13.6, 6.8), (13.6, 19.6), (20.8, 18.2)]);
@@ -899,11 +908,13 @@ pub fn m3_button(
     } else {
         base_bg
     };
-    let rounding = match kind {
-        ButtonKind::Text => Rounding::same(8.0),
-        ButtonKind::Outlined => Rounding::same(20.0),
-        _ => Rounding::same(20.0),
-    };
+    let rounding = Rounding::same(if pal.desktop {
+        7.0
+    } else if matches!(kind, ButtonKind::Text) {
+        8.0
+    } else {
+        20.0
+    });
     ui.painter().rect_filled(rect, rounding, bg);
     if let Some(st) = stroke {
         let st = if enabled { st } else { Stroke::new(1.0, Palette::alpha(pal.outline, 90)) };
@@ -1005,6 +1016,8 @@ pub fn search_field(
     width: f32,
 ) -> Response {
     let mut inner: Option<Response> = None;
+    let rounding = Rounding::same(if pal.desktop { 8.0 } else { 28.0 });
+    let focus_search = pal.desktop && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F));
     let fill = if pal.is_dark {
         pal.surface_high
     } else {
@@ -1012,7 +1025,7 @@ pub fn search_field(
     };
     let frame = egui::Frame::none()
         .fill(fill)
-        .rounding(Rounding::same(28.0))
+        .rounding(rounding)
         .inner_margin(egui::Margin::symmetric(16.0, 9.0))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -1032,7 +1045,11 @@ pub fn search_field(
                     .font(font_regular(15.0))
                     .text_color(pal.on_surface)
                     .desired_width(text_w);
-                inner = Some(ui.add(edit));
+                let response = ui.add(edit);
+                if focus_search {
+                    response.request_focus();
+                }
+                inner = Some(response);
             });
         });
     let rect = frame.response.rect;
@@ -1045,7 +1062,7 @@ pub fn search_field(
     } else {
         Stroke::new(1.0, Palette::alpha(pal.outline_variant, if pal.is_dark { 130 } else { 160 }))
     };
-    ui.painter().rect_stroke(rect, Rounding::same(28.0), stroke);
+    ui.painter().rect_stroke(rect, rounding, stroke);
     inner.unwrap_or_else(|| ui.allocate_response(Vec2::ZERO, Sense::hover()))
 }
 

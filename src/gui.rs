@@ -81,6 +81,7 @@ pub fn run_with_local(library: PathBuf, initial_local: Vec<PathBuf>) -> Result<(
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1000.0, 600.0])
         .with_min_inner_size([760.0, 480.0])
+        .with_app_id("mihon-rs")
         .with_icon(std::sync::Arc::new(app_icon()))
         .with_title("mihon-rs");
     if std::env::var_os("MIHON_RS_TEST_OFFSCREEN").is_some() {
@@ -126,8 +127,6 @@ struct Progress {
     entries: HashMap<(String, String), ProgressEntry>,
     path: Option<PathBuf>,
 }
-
-mod privacy;
 
 impl Progress {
     fn load() -> Self {
@@ -887,8 +886,6 @@ enum BrowseView {
     Search,
 }
 
-mod feeds;
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SuggestKind {
     Popular,
@@ -1110,9 +1107,15 @@ enum ExtMsg {
     },
 }
 
+mod feeds;
+mod desktop;
+mod storage;
+mod privacy;
+
 mod packages;
 
 struct ReaderApp {
+    desktop: desktop::Desktop,
     library: PathBuf,
     /// User-added local manga files/folders (persisted in `local_paths.tsv`).
     local_paths: Vec<PathBuf>,
@@ -1226,8 +1229,6 @@ struct ReaderApp {
     captcha: crate::captcha::CaptchaUi,
 }
 
-mod storage;
-
 impl ReaderApp {
     fn new(cc: &eframe::CreationContext<'_>, library: PathBuf, initial_local: Vec<PathBuf>) -> Self {
         ui_theme::install_fonts(&cc.egui_ctx);
@@ -1249,11 +1250,7 @@ impl ReaderApp {
             settings::LibrarySortSetting::Chapters => LibrarySort::Chapters,
             settings::LibrarySortSetting::Recent => LibrarySort::Recent,
         };
-        let palette = Palette::for_theme(
-            saved_dark,
-            settings_loaded.accent,
-            settings_loaded.oled_black,
-        );
+        let palette = desktop::palette(&settings_loaded);
         ui_theme::apply_visuals(&cc.egui_ctx, &palette);
 
         let mut local_paths = load_local_paths();
@@ -1295,6 +1292,7 @@ impl ReaderApp {
             }
         }
         let mut app = Self {
+            desktop: desktop::Desktop::default(),
             library,
             local_paths,
             local_picker: None,
@@ -1959,6 +1957,16 @@ impl ReaderApp {
                         }
                     }
                     if changed {
+                        // Keep the Library in sync even after update notices are dismissed.
+                        for manga in &mut self.mangas {
+                            if let Some(entry) = self.online_library.get(&manga.name) {
+                                if manga.online_source.as_deref() == Some(&entry.source_id)
+                                    && manga.online_url.as_deref() == Some(&entry.online_url)
+                                {
+                                    manga.chapter_count = entry.chapter_count;
+                                }
+                            }
+                        }
                         save_online_library(&self.online_library);
                     }
                     ctx.request_repaint();
@@ -4758,7 +4766,7 @@ impl ReaderApp {
         let Some(confirm) = self.history_confirm.clone() else {
             return;
         };
-        use storage::tr;
+        use desktop::tr;
         let mut choice = confirm.clone();
         let title = match &confirm {
             HistoryDelete::All => crate::i18n::t("Tüm geçmişi sil"),
@@ -4998,7 +5006,7 @@ impl ReaderApp {
     // ==================================================================== Mihon UI helpers
 
     fn pal(&self) -> Palette {
-        Palette::for_theme(self.dark_theme, self.settings.accent, self.settings.oled_black)
+        desktop::palette(&self.settings)
     }
 
     fn show_bottom_nav(&self) -> bool {
@@ -5669,6 +5677,23 @@ impl ReaderApp {
         }
     }
 
+    fn close_details(&mut self, ctx: &egui::Context) {
+        self.pending_history_open = None;
+        self.selected_manga = None;
+        self.selected_chapter = None;
+        self.reader_open = false;
+        self.current = None;
+        self.current_key = None;
+        self.page_error = None;
+        self.page_loading = false;
+        self.library_confirm = None;
+        if self.batch_dialog.is_some() {
+            self.batch_dialog = None;
+            self.batch_confirm = None;
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title("mihon-rs".to_string()));
+    }
+
     fn manga_detail_screen(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, manga_idx: usize) {
         let pal = self.pal();
         let Some(manga) = self.mangas.get(manga_idx) else {
@@ -6121,7 +6146,13 @@ impl ReaderApp {
             .count();
         let mut refresh = false;
         screen_top_bar(ui, &pal, crate::i18n::t("Güncellemeler"), false, |ui| {
-            if ui_theme::icon_button(ui, &pal, Icon::Refresh, crate::i18n::t("Kaynakları denetle")).clicked() {
+            if self.updates_checking {
+                ui.label(
+                    egui::RichText::new(format!("{} / {}", self.updates_done, self.updates_total))
+                        .font(ui_theme::font_medium(14.))
+                        .color(pal.primary),
+                );
+            } else if ui_theme::icon_button(ui, &pal, Icon::Refresh, crate::i18n::t("Kaynakları denetle")).clicked() {
                 refresh = true;
             }
         });
@@ -6134,7 +6165,9 @@ impl ReaderApp {
         }
         let pending_total = self.pending_update_count();
         ui.add_space(6.0);
-        if self.updates_checking {
+        if self.updates_checking && pending_total == 0 {
+            ui.add_space(18.);
+        } else if self.updates_checking {
             ui.horizontal(|ui| {
                 ui.add_space(18.0);
                 ui.label(
@@ -6201,30 +6234,42 @@ impl ReaderApp {
         items.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
         let mut check_again = false;
         if items.is_empty() {
-            ui.add_space(22.0);
+            if !pal.desktop { ui.add_space(22.0); }
             if online_count == 0 {
-                ui_theme::empty_state(
+                self.empty_state(
                     ui,
                     &pal,
                     Icon::Updates,
                     crate::i18n::t("Kitaplığınızda çevrimiçi manga yok."),
-                    crate::i18n::t("Göz At'ta bir manga açıp \"Kütüphaneye ekle\" deyin; yeni bölümler burada listelenir."),
+                    if pal.desktop { desktop::tr("Yeni bölümleri görmek için bir seriyi kitaplığa ekleyin.", "Save a series from Discover to see new chapters here.") }
+                    else { crate::i18n::t("Göz At'ta bir manga açıp \"Kütüphaneye ekle\" deyin; yeni bölümler burada listelenir.") },
                 );
             } else {
-                ui_theme::empty_state(
-                    ui,
-                    &pal,
-                    Icon::Updates,
-                    crate::i18n::t("Güncelleme yok"),
-                    crate::i18n::t("Kitaplığınızdaki mangalar için yeni bölüm bulunamadı."),
-                );
+                let (title, hint) = if self.updates_checking {
+                    (
+                        desktop::tr("Kaynaklar denetleniyor…", "Checking sources…"),
+                        desktop::tr("Yeni bölümler aranıyor.", "Looking for new chapters in your library."),
+                    )
+                } else if !self.updates_errors.is_empty() {
+                    (desktop::tr("Denetim tamamlanamadı", "Check incomplete"), "")
+                } else {
+                    (
+                        crate::i18n::t("Güncelleme yok"),
+                        crate::i18n::t("Kitaplığınızdaki mangalar için yeni bölüm bulunamadı."),
+                    )
+                };
+                self.empty_state(ui, &pal, Icon::Updates, title, hint);
                 ui.add_space(16.0);
                 ui.vertical_centered(|ui| {
                     if ui_theme::m3_button(
                         ui,
                         &pal,
                         ButtonKind::Tonal,
-                        crate::i18n::t("Kaynakları denetle"),
+                        if self.updates_checking {
+                            desktop::tr("Denetleniyor…", "Checking…")
+                        } else {
+                            crate::i18n::t("Kaynakları denetle")
+                        },
                         Some(Icon::Refresh),
                         !self.updates_checking,
                     )
@@ -6437,8 +6482,8 @@ impl ReaderApp {
             });
         }
         if entries.is_empty() {
-            ui.add_space(30.0);
-            ui_theme::empty_state(
+            if !pal.desktop { ui.add_space(30.0); }
+            self.empty_state(
                 ui,
                 &pal,
                 Icon::History,
@@ -6568,7 +6613,8 @@ impl ReaderApp {
         let pal = self.pal();
         let mut reload = false;
         let mut open_extensions = false;
-        screen_top_bar(ui, &pal, crate::i18n::t("Göz At"), false, |ui| {
+        let title = if pal.desktop { desktop::tr("Keşfet", "Discover") } else { crate::i18n::t("Göz At") };
+        screen_top_bar(ui, &pal, title, false, |ui| {
             if ui_theme::icon_button(ui, &pal, Icon::Extension, crate::i18n::t("Uzantıları yönet")).clicked() {
                 open_extensions = true;
             }
@@ -6577,7 +6623,11 @@ impl ReaderApp {
             }
         });
         if open_extensions {
-            self.browse_extensions_open = true;
+            if pal.desktop {
+                self.navigate(ctx, Tab::More, MorePage::Extensions, None);
+            } else {
+                self.browse_extensions_open = true;
+            }
             return;
         }
         if reload {
@@ -6590,7 +6640,15 @@ impl ReaderApp {
             // Only extensions without a cached source list start the Java worker here.
             self.refresh_apk_sources(ctx);
         }
+        let loading = !self.apk_listing.is_empty();
         let mut selected = self.settings.reading_languages();
+        if loading && self.online_sources.is_empty() {
+            ui.vertical_centered(|ui| {
+                ui.add_space(30.0);
+                ui.label(crate::trf!("Kaynaklar yükleniyor...", "Loading sources..."));
+            });
+            return;
+        }
         struct SourceRow {
             name: String,
             lang: String,
@@ -6603,13 +6661,13 @@ impl ReaderApp {
         }
         let total_sources = self.online_sources.len();
         if total_sources == 0 {
-            ui.add_space(30.0);
-            ui_theme::empty_state(
+            if !pal.desktop { ui.add_space(30.0); }
+            self.empty_state(
                 ui,
                 &pal,
                 Icon::Explore,
                 crate::i18n::t("Kaynak yok"),
-                crate::i18n::t("Daha Fazla > Uzantılar bölümünden bir eklenti yükleyin."),
+                if pal.desktop { desktop::tr("Bir kaynak eklemek için bir uzantı yükleyin.", "Install an extension to add a source.") } else { crate::i18n::t("Daha Fazla > Uzantılar bölümünden bir eklenti yükleyin.") },
             );
             ui.add_space(16.0);
             ui.vertical_centered(|ui| {
@@ -6623,7 +6681,11 @@ impl ReaderApp {
                 )
                 .clicked()
                 {
-                    self.browse_extensions_open = true;
+                    if pal.desktop {
+                        self.navigate(ctx, Tab::More, MorePage::Extensions, None);
+                    } else {
+                        self.browse_extensions_open = true;
+                    }
                 }
             });
             return;
@@ -6632,7 +6694,7 @@ impl ReaderApp {
         let mut search_now = false;
         ui.horizontal(|ui| {
             ui.add_space(16.0);
-            let field_w = (ui.available_width() - 112.0).max(140.0);
+            let field_w = (ui.available_width() - if pal.desktop { 155.0 } else { 112.0 }).max(140.0);
             let resp = ui_theme::search_field(
                 ui,
                 &pal,
@@ -7114,7 +7176,7 @@ impl ReaderApp {
                 }
                 if !searching && total_results == 0 && errors == 0 {
                     ui.add_space(10.0);
-                    ui_theme::empty_state(
+                    self.empty_state(
                         ui,
                         pal,
                         Icon::Search,
@@ -7292,7 +7354,7 @@ impl ReaderApp {
         if self.online_results.is_empty() {
             ui.add_space(18.0);
             if self.online_searching {
-                ui_theme::empty_state(
+                self.empty_state(
                     ui,
                     pal,
                     Icon::Refresh,
@@ -7300,7 +7362,7 @@ impl ReaderApp {
                     crate::i18n::t("Kaynaktan sonuçlar getiriliyor."),
                 );
             } else if self.online_error.is_none() {
-                ui_theme::empty_state(
+                self.empty_state(
                     ui,
                     pal,
                     Icon::Search,
@@ -7357,7 +7419,7 @@ impl ReaderApp {
         if list.items.is_empty() {
             ui.add_space(16.0);
             if loading {
-                ui_theme::empty_state(
+                self.empty_state(
                     ui,
                     pal,
                     Icon::Refresh,
@@ -7396,7 +7458,7 @@ impl ReaderApp {
                     }
                 });
             } else {
-                ui_theme::empty_state(
+                self.empty_state(
                     ui,
                     pal,
                     Icon::Explore,
@@ -7570,12 +7632,12 @@ impl ReaderApp {
 
     // ==================================================================== More
 
-    /// Lazily decodes the embedded application logo for the More/About cards.
+    /// Share one small logo texture across the sidebar, More and About.
     fn app_logo(&mut self, ctx: &egui::Context) -> egui::TextureHandle {
         if let Some(texture) = &self.logo_texture {
             return texture.clone();
         }
-        const BYTES: &[u8] = include_bytes!("../assets/logo.png");
+        const BYTES: &[u8] = include_bytes!("../assets/icon.png");
         let decoded = image::load_from_memory(BYTES).expect("embedded app logo");
         let rgba = decoded.to_rgba8();
         let size = [rgba.width() as usize, rgba.height() as usize];
@@ -8178,7 +8240,7 @@ impl ReaderApp {
         let pal = self.pal();
         let can_clear = !self.downloaded.is_empty() || !self.download_errors.is_empty();
         let mut delete_all_open = false;
-        let back = screen_top_bar(ui, &pal, crate::i18n::t("İndirilenler"), true, |ui| {
+        let back = screen_top_bar(ui, &pal, crate::i18n::t("İndirilenler"), !pal.desktop, |ui| {
             if can_clear
                 && ui_theme::icon_button(ui, &pal, Icon::Trash, crate::i18n::t("Tüm indirilenleri sil")).clicked()
             {
@@ -8436,7 +8498,7 @@ impl ReaderApp {
                 ui.add_space(6.0);
                 if items.is_empty() && failures.is_empty() {
                     if active_keys.is_empty() && queue_len == 0 {
-                        ui_theme::empty_state(
+                        self.empty_state(
                             ui,
                             &pal,
                             Icon::Download,
@@ -8671,7 +8733,27 @@ impl ReaderApp {
                 self.key_capture = None;
             }
         }
+        if pal.desktop {
+            self.desktop_settings(ui, ctx, &pal);
+            return;
+        }
         let back = screen_top_bar(ui, &pal, crate::i18n::t("Ayarlar"), true, |_ui| {});
+        let mut use_desktop = false;
+        ui.horizontal(|ui| {
+            ui.add_space(16.0);
+            ui.label(desktop::tr("Arayüz", "Interface"));
+            ui_theme::m3_button(ui, &pal, ButtonKind::Filled, desktop::tr("Klasik","Classic"), None, true);
+            use_desktop = ui_theme::m3_button(ui, &pal, ButtonKind::Outlined, desktop::tr("Masaüstü", "Desktop"), None, true).clicked();
+        });
+        if use_desktop {
+            self.settings.desktop = true;
+            self.settings.save();
+            self.desktop = desktop::Desktop::default();
+            self.key_capture = None;
+            ui_theme::apply_visuals(ctx, &self.pal());
+            ctx.request_repaint();
+            return;
+        }
         if back {
             self.key_capture = None;
             self.more_page = MorePage::Root;
@@ -9204,7 +9286,7 @@ impl ReaderApp {
     fn about_screen(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let pal = self.pal();
         let logo = self.app_logo(ctx);
-        let back = screen_top_bar(ui, &pal, crate::i18n::t("Hakkında"), true, |_ui| {});
+        let back = screen_top_bar(ui, &pal, crate::i18n::t("Hakkında"), !pal.desktop, |_ui| {});
         if back {
             self.more_page = MorePage::Root;
             return;
@@ -9799,7 +9881,7 @@ fn screen_top_bar(
                 ui.add(
                     egui::Label::new(
                         egui::RichText::new(title)
-                            .font(ui_theme::font_medium(23.0))
+                            .font(if pal.desktop { ui_theme::font_bold(25.0) } else { ui_theme::font_medium(23.0) })
                             .color(pal.on_surface),
                     )
                     .truncate(),
@@ -9807,6 +9889,9 @@ fn screen_top_bar(
             });
         },
     );
+    if pal.desktop {
+        return back_clicked;
+    }
     let bar_rect = bar.response.rect;
     ui_theme::paint_hairline(
         ui.painter(),
@@ -10509,7 +10594,7 @@ fn language_select(
                                         pal.on_surface
                                     };
                                     let badge_fg = if selected_row {
-                                        pal.on_primary_container
+                                        pal.on_primary
                                     } else {
                                         pal.primary
                                     };
@@ -11314,7 +11399,7 @@ impl eframe::App for ReaderApp {
                 ui.vertical_centered(|ui| {
                     ui.add_space(ui.available_height() * 0.4);
                     ui.spinner();
-                    ui.label(crate::trf!("İndirme klasörü değiştiriliyor…", "Changing download folder…"));
+                    ui.label(desktop::tr("İndirme klasörü değiştiriliyor…", "Changing download folder…"));
                 });
             });
             return;
@@ -11322,7 +11407,7 @@ impl eframe::App for ReaderApp {
         self.pump_downloads(ctx);
         if self.tab != Tab::History {
             self.history_confirm = None;
-            self.history_error = None;
+            if !self.settings.desktop || self.tab != Tab::Library { self.history_error = None; }
         }
         if !self.reader_open
             && (self.current.is_some()
@@ -11365,12 +11450,15 @@ impl eframe::App for ReaderApp {
             self.key_capture = None;
         }
         let captcha_active = self.captcha.is_active();
+        if self.settings.desktop && !self.reader_open {
+            self.desktop_nav(ctx, captcha_active);
+        }
         if self.reader_open {
             if !captcha_active {
                 self.handle_keys(ctx);
             }
             if self.reader_open {
-                let reader_pal = Palette::mihon_dark();
+                let reader_pal = if self.settings.desktop { desktop::reader_palette(&self.settings) } else { Palette::mihon_dark() };
                 egui::TopBottomPanel::top("reader_top")
                     .exact_height(54.0)
                     .frame(
@@ -11416,7 +11504,7 @@ impl eframe::App for ReaderApp {
         }
         if !self.reader_open {
             let pal = self.pal();
-            if self.show_bottom_nav() {
+            if !pal.desktop && self.show_bottom_nav() {
                 egui::TopBottomPanel::bottom("mihon_nav")
                     .exact_height(76.0)
                     .frame(
@@ -11430,10 +11518,14 @@ impl eframe::App for ReaderApp {
                 .frame(
                     egui::Frame::none()
                         .fill(pal.surface)
-                        .inner_margin(egui::Margin::same(0.0)),
+                        .inner_margin(if pal.desktop { egui::Margin::symmetric(24., 8.) } else { egui::Margin::same(0.) }),
                 )
                 .show(ctx, |ui| {
-                    ui_theme::paint_ambient_background(ui, &pal);
+                    if pal.desktop {
+                        self.desktop_transition(ui);
+                    } else {
+                        ui_theme::paint_ambient_background(ui, &pal);
+                    }
                     if let Some(manga_idx) = self.selected_manga {
                         if manga_idx < self.mangas.len() {
                             self.manga_detail_screen(ui, ctx, manga_idx);
