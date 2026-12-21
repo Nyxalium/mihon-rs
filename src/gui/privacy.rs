@@ -145,8 +145,7 @@ impl ReaderApp {
             self.global_query_used.clear();
             self.online_query.clear();
             self.filter.clear();
-            self.suggest_results.clear();
-            self.suggest_gen += 1;
+            self.online_source = None;
             self.updates_errors.clear();
             self.online_cover_resolved.clear();
             for m in &mut self.mangas {
