@@ -634,8 +634,7 @@ fn zip_pages(path: &Path) -> Result<Vec<String>, String> {
     Ok(pages)
 }
 
-fn zip_read_page(path: &Path, page: &str) -> Result<Vec<u8>, String> {
-    let mut archive = open_zip(path)?;
+fn zip_read_page(archive: &mut ZipArchive<File>, page: &str) -> Result<Vec<u8>, String> {
     let mut entry = archive
         .by_name(page)
         .map_err(|e| format!("cannot find page {page}: {e}"))?;
@@ -1124,7 +1123,7 @@ pub fn list_pages(chapter_path: &Path) -> Result<Vec<String>, String> {
 pub fn read_page(chapter_path: &Path, page: &str) -> Result<Vec<u8>, String> {
     match chapter_kind(chapter_path) {
         ChapterKind::Directory => {
-            if page.contains('/') || page.contains('\\') || page.contains("..") {
+            if matches!(page, "" | "." | "..") || page.contains(['/', '\\']) {
                 return Err("invalid page name".to_string());
             }
             fs::read(chapter_path.join(page)).map_err(|e| format!("cannot read page {page}: {e}"))
@@ -1132,14 +1131,14 @@ pub fn read_page(chapter_path: &Path, page: &str) -> Result<Vec<u8>, String> {
         ChapterKind::Archive => {
             let ext = extension(chapter_path).unwrap_or_default();
             match ext.as_str() {
-                "zip" | "cbz" => zip_read_page(chapter_path, page),
+                "zip" | "cbz" => zip_read_page(&mut open_zip(chapter_path)?, page),
                 "tar" | "cbt" => tar_read_page(chapter_path, page),
                 "rar" | "cbr" => rar_read_page(chapter_path, page),
                 "7z" | "cb7" => sevenz_read_page(chapter_path, page),
                 other => Err(format!("unsupported archive type '.{other}'")),
             }
         }
-        ChapterKind::Epub => zip_read_page(chapter_path, page),
+        ChapterKind::Epub => zip_read_page(&mut open_zip(chapter_path)?, page),
         ChapterKind::Image => {
             let name = chapter_path
                 .file_name()
@@ -1210,8 +1209,19 @@ pub fn export_chapter(chapter_path: &Path, out_dir: &Path) -> Result<usize, Stri
         fs::write(&target, bytes).map_err(|e| format!("cannot write {}: {e}", target.display()))?;
         return Ok(1);
     }
+    // Reuse the central directory across pages instead of reparsing it for each read.
+    let mut zip = match chapter_kind(chapter_path) {
+        ChapterKind::Epub => Some(open_zip(chapter_path)?),
+        ChapterKind::Archive if matches!(extension(chapter_path).as_deref(), Some("zip" | "cbz")) => {
+            Some(open_zip(chapter_path)?)
+        }
+        _ => None,
+    };
     for (i, page) in pages.iter().enumerate() {
-        let bytes = read_page(chapter_path, page)?;
+        let bytes = match &mut zip {
+            Some(archive) => zip_read_page(archive, page)?,
+            None => read_page(chapter_path, page)?,
+        };
         let base = page
             .rsplit(['/', '\\'])
             .next()
@@ -1326,6 +1336,34 @@ mod tests {
         assert_eq!(chapter_kind(Path::new("x.EPUB")), ChapterKind::Epub);
         assert_eq!(chapter_kind(Path::new("x.png")), ChapterKind::Image);
         assert_eq!(chapter_kind(Path::new("x.txt")), ChapterKind::Unsupported);
+    }
+
+    #[test]
+    fn directory_pages_allow_repeated_dots_inside_filenames() {
+        let root = temp_dir("dots");
+        fs::write(root.join("page..01.png"), PNG).unwrap();
+        let pages = list_pages(&root).unwrap();
+        assert_eq!(pages, ["page..01.png"]);
+        assert_eq!(read_page(&root, &pages[0]).unwrap(), PNG);
+        for name in ["", ".", "..", "../page.png", r"..\page.png", "sub/page.png"] {
+            assert_eq!(read_page(&root, name).unwrap_err(), "invalid page name");
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn export_cbz_preserves_page_order_and_contents() {
+        let root = temp_dir("export");
+        let book = root.join("book.cbz");
+        let out = root.join("out");
+        write_stored_zip(
+            &book,
+            &[("pages/10.jpg", JPEG), ("pages/2.png", PNG), ("info.txt", b"text")],
+        );
+        assert_eq!(export_chapter(&book, &out).unwrap(), 2);
+        assert_eq!(fs::read(out.join("0001_2.png")).unwrap(), PNG);
+        assert_eq!(fs::read(out.join("0002_10.jpg")).unwrap(), JPEG);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
