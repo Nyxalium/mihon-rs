@@ -318,6 +318,12 @@ impl ReaderApp {
             );
         });
         if draft != self.settings {
+            if draft.show_nsfw != self.settings.show_nsfw {
+                self.desktop.catalog_filter.content = None;
+            }
+            if draft.reading_languages() != self.settings.reading_languages() {
+                self.desktop.catalog_filter.languages = None;
+            }
             self.settings = draft;
             self.settings.save();
             self.show_nsfw = self.settings.show_nsfw;

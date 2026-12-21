@@ -3,6 +3,7 @@ use super::*;
 use egui::{vec2, Align, Align2, Color32, Context, Layout, Rect, RichText, ScrollArea, Sense, Ui};
 use ui_theme::{font_bold, font_medium, font_regular, icon_button, m3_button, paint_icon};
 
+mod addons;
 mod catalog;
 mod empty;
 mod history;
@@ -18,6 +19,13 @@ pub(super) struct Desktop {
     changed_at: f64,
     pane_changed_at: f64,
     collapsed: bool,
+    pub extensions_page: Option<ExtensionsPage>,
+    flags: Option<egui::TextureHandle>,
+    installed_filter: PackageFilter,
+    catalog_filter: PackageFilter,
+    reset_packages: bool,
+    repo_filter: addons::filters::RepoFilter,
+    pub adding_repo: bool,
 }
 
 #[derive(PartialEq)]
@@ -212,6 +220,66 @@ fn nav_item(
     res.on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(label)
         .clicked()
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum ExtensionsPage {
+    Installed,
+    Catalog,
+    Repositories,
+}
+
+impl ReaderApp {
+    pub(super) fn extensions_tabs(&mut self, ui: &mut Ui, p: &Palette) -> ExtensionsPage {
+        use ExtensionsPage::*;
+        let page = self
+            .desktop
+            .extensions_page
+            .get_or_insert(if !self.installed.is_empty() {
+                Installed
+            } else if self.repos.is_empty() {
+                Repositories
+            } else {
+                Catalog
+            });
+        ui.horizontal_wrapped(|ui| {
+            for (value, name) in [
+                (Installed, crate::i18n::t("Yüklü")),
+                (Catalog, tr("Katalog", "Catalog")),
+                (Repositories, crate::i18n::t("Depolar")),
+            ] {
+                if tab(ui, p, name, value == *page, self.settings.reduce_motion) && *page != value {
+                    *page = value;
+                    self.desktop.pane_changed_at = ui.input(|i| i.time);
+                    self.ext_lang_open = false;
+                }
+            }
+        });
+        divider(ui, p);
+        ui.add_space(8.);
+        fade(
+            ui,
+            self.desktop.pane_changed_at,
+            self.settings.reduce_motion,
+        );
+        if let Some((message, error)) = &self.ext_status {
+            text(ui, message, 14., if *error { p.error } else { p.primary })
+        }
+        if *page != Repositories {
+            if !self.repo_errors.is_empty() {
+                text(
+                    ui,
+                    tr(
+                        "Depolar yüklenemedi. Ayrıntılar için Depolar sekmesine bakın.",
+                        "Some catalogs failed to load. See Repositories for details.",
+                    ),
+                    14.,
+                    p.error,
+                )
+            }
+        }
+        *page
+    }
 }
 
 impl ReaderApp {
