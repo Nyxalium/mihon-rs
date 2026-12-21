@@ -18,6 +18,9 @@ extension workflow, written in Rust with egui/eframe.
 - Reader: left-to-right, right-to-left and continuous Webtoon modes, fit width/height, zoom,
   keyboard shortcuts, reading progress and completed-only markers.
 - Real update tracking for online library entries with update badges on cards and navigation.
+- Performance: visible-only cover loading with pass-aware cache eviction, worker-thread page
+  preparation with direct RGB/grayscale paths, borrowed chapter lists and cached sort keys, plus
+  ZIP/EPUB export that reuses a single archive reader per chapter.
 - Parallel chapter downloads (configurable concurrency) with segmented HTTP Range downloads,
   resume, CBZ output, delete/cancel controls.
 - Persistent settings: Turkish/English interface, appearance (dark/light theme, six accent colors,
@@ -98,7 +101,7 @@ Tests:
 Release packaging (creates ZIP + SHA-256 in `dist/`):
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\package_release.ps1 -Version 0.2.0
+powershell -ExecutionPolicy Bypass -File .\package_release.ps1 -Version 0.2.1
 ```
 
 ## Documentation

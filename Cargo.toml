@@ -1,6 +1,6 @@
 [package]
 name = "mihon-rs"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 description = "Desktop port of Mihon's local library, chapter recognition and reader core"
 license = "Apache-2.0"

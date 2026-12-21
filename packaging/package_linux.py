@@ -19,7 +19,7 @@ import shutil
 import tarfile
 import time
 
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 NAME = "mihon-rs-linux-x64"
 SUWAYOMI_PREFIX = "Suwayomi-Server-v2.4.2373-linux-x64/jre/"
 EXEC_FILES = {"mihon-rs", "run.sh", "bridge/jre/bin/java", "bridge/jre/lib/jspawnhelper"}

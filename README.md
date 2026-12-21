@@ -8,15 +8,15 @@ recognition, reader and Android extension workflow, built with Rust and egui.
 ### Download & run
 
 **Windows x64** (Windows 10/11):
-1. Download `mihon-rs-windows-x64-0.2.0.zip` from [Releases](https://github.com/vvuqar2003-source/mihon-rs/releases).
+1. Download `mihon-rs-windows-x64-0.2.1.zip` from [Releases](https://github.com/vvuqar2003-source/mihon-rs/releases).
 2. Extract the **whole** ZIP (`mihon-rs.exe`, `run.cmd`, `bridge/`, `library/` together) and run `run.cmd`.
    If SmartScreen warns, choose **More info → Run anyway** (unsigned build).
 
 **Linux x64** (Ubuntu 20.04+/Debian 11+ or similar desktop):
-1. Download `mihon-rs-linux-x64-0.2.0.tar.gz` from [Releases](https://github.com/vvuqar2003-source/mihon-rs/releases).
+1. Download `mihon-rs-linux-x64-0.2.1.tar.gz` from [Releases](https://github.com/vvuqar2003-source/mihon-rs/releases).
 2. Extract and run:
    ```bash
-   tar -xzf mihon-rs-linux-x64-0.2.0.tar.gz
+   tar -xzf mihon-rs-linux-x64-0.2.1.tar.gz
    cd mihon-rs-linux-x64
    chmod +x run.sh mihon-rs bridge/jre/bin/java
    ./run.sh
@@ -49,6 +49,8 @@ Edge, Chrome, Chromium or Brave must be installed (launched hidden/off-screen on
 - Browse/search across sources, catalog install/update/remove, cached extension icons and cover fallbacks.
 - LTR, RTL and continuous Webtoon reader; zoom, fit width, keyboard shortcuts, reading progress.
 - Online update tracking with badges, parallel chapter downloads with segmented HTTP Range resume.
+- Performance: visible-only cover loading with a pass-aware cache, worker-thread page preparation
+  (direct RGB/grayscale fast paths), zero-copy chapter lists and cached library sort keys.
 - Turkish/English UI, persistent reader/download/sort settings.
 
 ### Build from source
@@ -56,7 +58,7 @@ Edge, Chrome, Chromium or Brave must be installed (launched hidden/off-screen on
 Requires Rust (`rustup`), the `bridge/` runtime (JRE + `Suwayomi-Server` JAR + compiled bridge classes;
 included in the release archives, excluded from Git) and Java 17+ to compile the bridge.
 
-- **Windows:** `cargo build --release`, `.\test.cmd`, `.\package_release.ps1 -Version 0.2.0` (ZIP + SHA-256).
+- **Windows:** `cargo build --release`, `.\test.cmd`, `.\package_release.ps1 -Version 0.2.1` (ZIP + SHA-256).
 - **Linux:** run `bridge/build_bridge.sh` and `bridge/build_suwayomi.sh`, then `cargo build --release --locked`;
   the packaging steps are in `packaging/linux-release.yml` (move it to `.github/workflows/` to run it in CI).
 - **Cross-compiling from Windows to Linux:** `cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.31`
@@ -82,15 +84,15 @@ egui ile yazılmış Windows ve Linux masaüstü portudur.
 ### İndirme ve çalıştırma
 
 **Windows x64** (Windows 10/11):
-1. [Releases](https://github.com/vvuqar2003-source/mihon-rs/releases) sayfasından `mihon-rs-windows-x64-0.2.0.zip` indir.
+1. [Releases](https://github.com/vvuqar2003-source/mihon-rs/releases) sayfasından `mihon-rs-windows-x64-0.2.1.zip` indir.
 2. ZIP'i **tamamen** bir klasöre çıkar (`mihon-rs.exe`, `run.cmd`, `bridge/`, `library/` birlikte kalsın) ve
    `run.cmd` dosyasını çalıştır. SmartScreen uyarısında **Daha fazla bilgi → Yine de çalıştır** seç.
 
 **Linux x64** (Ubuntu 20.04+/Debian 11+ veya benzeri masaüstü):
-1. [Releases](https://github.com/vvuqar2003-source/mihon-rs/releases) sayfasından `mihon-rs-linux-x64-0.2.0.tar.gz` indir.
+1. [Releases](https://github.com/vvuqar2003-source/mihon-rs/releases) sayfasından `mihon-rs-linux-x64-0.2.1.tar.gz` indir.
 2. Çıkar ve çalıştır:
    ```bash
-   tar -xzf mihon-rs-linux-x64-0.2.0.tar.gz
+   tar -xzf mihon-rs-linux-x64-0.2.1.tar.gz
    cd mihon-rs-linux-x64
    chmod +x run.sh mihon-rs bridge/jre/bin/java
    ./run.sh
@@ -124,6 +126,9 @@ kurulu olmalıdır (gerektiğinde görünmez/ekran dışı açılır).
 - Kaynaklarda arama, katalogdan kurulum/güncelleme/kaldırma, önbellekli eklenti ikonları ve kapak yedekleri.
 - LTR, RTL ve kesintisiz Webtoon okuyucu; yakınlaştırma, genişliğe sığdırma, klavye kısayolları, okuma ilerlemesi.
 - Güncelleme takibi ve rozetler, paralel bölüm indirme, parçalı HTTP Range ile kaldığı yerden devam.
+- Performans: yalnızca görünen kapakların yüklenmesi ve akıllı kapak önbelleği, sayfa görüntülerinin
+  arka planda hazırlanması (RGB/gri için doğrudan hızlı yol), bölüm listelerinin kopyalanmaması ve
+  önbelleğe alınmış kütüphane sıralama anahtarları.
 - Türkçe/İngilizce arayüz, kalıcı okuyucu/indirme/sıralama ayarları.
 
 ### Kaynaktan derleme
@@ -131,7 +136,7 @@ kurulu olmalıdır (gerektiğinde görünmez/ekran dışı açılır).
 Rust (`rustup`), `bridge/` çalışma zamanı (JRE + `Suwayomi-Server` JAR'ı + derlenmiş köprü sınıfları;
 Release arşivlerinde gelir, Git deposunda yer almaz) ve köprüyü derlemek için Java 17+ gerekir.
 
-- **Windows:** `cargo build --release`, `.\test.cmd`, `.\package_release.ps1 -Version 0.2.0` (ZIP + SHA-256).
+- **Windows:** `cargo build --release`, `.\test.cmd`, `.\package_release.ps1 -Version 0.2.1` (ZIP + SHA-256).
 - **Linux:** `bridge/build_bridge.sh` ve `bridge/build_suwayomi.sh` çalıştır, ardından `cargo build --release --locked`;
   paketleme adımları `packaging/linux-release.yml` içindedir (CI'da çalıştırmak için `.github/workflows/` altına taşı).
 - **Windows'tan Linux'a çapraz derleme:** `cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.31`
