@@ -24,11 +24,11 @@ fn app_icon() -> egui::IconData {
     const BYTES: &[u8] = include_bytes!("../assets/icon.png");
     match image::load_from_memory(BYTES) {
         Ok(decoded) => {
-            let rgba = decoded.to_rgba8();
+            let rgba = decoded.into_rgba8();
             egui::IconData {
-                rgba: rgba.as_raw().clone(),
                 width: rgba.width(),
                 height: rgba.height(),
+                rgba: rgba.into_raw(),
             }
         }
         Err(_) => egui::IconData {
@@ -931,19 +931,43 @@ struct CoverBitmap {
     rgba: Vec<u8>,
 }
 
-/// Decoded RGBA page produced on a background thread; the UI thread only uploads the texture.
-struct PageBitmap {
-    width: usize,
-    height: usize,
-    rgba: Vec<u8>,
-}
-
 enum DownloadOutcome {
     Done(Result<PathBuf, String>),
     Canceled,
 }
 
-const COVER_CACHE_LIMIT: usize = 96;
+struct CachedCover {
+    texture: egui::TextureHandle,
+    tint: Option<egui::Color32>,
+    last_used: u64,
+}
+
+// About 10.5 MiB at 240 x 360 RGBA. Never evict a visible cover, even on large displays.
+const COVER_CACHE_LIMIT: usize = 32;
+
+fn trim_covers(covers: &mut HashMap<String, CachedCover>, pass: u64) {
+    while covers.len() > COVER_CACHE_LIMIT {
+        let oldest = covers
+            .iter()
+            .filter(|(_, cover)| cover.last_used < pass)
+            .min_by_key(|(_, cover)| cover.last_used)
+            .map(|(key, _)| key.clone());
+        let Some(key) = oldest else { break };
+        covers.remove(&key);
+    }
+}
+
+// A completed request wakes the UI, which can then fill another visible slot.
+const COVER_LOAD_LIMIT: usize = 6;
+
+/// Reserve space for every item so scrolling stays stable, but only load and paint
+/// visible covers. Requesting the entire list would continually evict and reload
+/// textures when the list is larger than the cache.
+fn visible_cover_slot(ui: &mut egui::Ui, size: egui::Vec2) -> Option<(egui::Rect, egui::Response)> {
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    ui.is_rect_visible(rect).then_some((rect, response))
+}
+
 /// Failed remote cover downloads are retried after this delay (allows transient Cloudflare /
 /// worker-start hiccups to recover on the next repaint).
 const COVER_RETRY_AFTER_MS: u64 = 20_000;
@@ -1028,7 +1052,7 @@ enum ExtMsg {
         manga_idx: usize,
         chapter_idx: usize,
         page: usize,
-        result: Result<PageBitmap, String>,
+        result: Result<egui::ColorImage, String>,
     },
     CoverLoaded {
         key: String,
@@ -1106,10 +1130,7 @@ struct ReaderApp {
     library_search_open: bool,
     library_sort: LibrarySort,
     dark_theme: bool,
-    cover_textures: HashMap<String, egui::TextureHandle>,
-    /// Average accent color sampled from each decoded cover (for the detail hero backdrop).
-    cover_tints: HashMap<String, egui::Color32>,
-    cover_order: VecDeque<String>,
+    cover_textures: HashMap<String, CachedCover>,
     /// Package name -> icon URL advertised by the repository catalog.
     extension_icon_urls: HashMap<String, String>,
     extension_icon_textures: HashMap<String, egui::TextureHandle>,
@@ -1303,8 +1324,6 @@ impl ReaderApp {
             library_sort: saved_sort,
             dark_theme: saved_dark,
             cover_textures: HashMap::new(),
-            cover_tints: HashMap::new(),
-            cover_order: VecDeque::new(),
             extension_icon_urls: HashMap::new(),
             extension_icon_textures: HashMap::new(),
             extension_icon_order: VecDeque::new(),
@@ -1900,7 +1919,7 @@ impl ReaderApp {
                         self.webtoon_pending.remove(&page);
                         match result {
                             Ok(bitmap) => {
-                                let (texture, size) = page_texture_from_bitmap(ctx, key, &bitmap);
+                                let (texture, size) = page_texture_from_bitmap(ctx, key, bitmap);
                                 self.webtoon_store_texture(page, texture, size);
                                 self.webtoon_error = None;
                             }
@@ -1958,20 +1977,11 @@ impl ReaderApp {
                                 egui::TextureOptions::LINEAR,
                             );
                             self.cover_failed.remove(&key);
-                            if let Some(tint) =
-                                dominant_cover_tint(bitmap.width, bitmap.height, &bitmap.rgba)
-                            {
-                                self.cover_tints.insert(key.clone(), tint);
-                            }
-                            self.cover_textures.insert(key.clone(), texture);
-                            self.cover_order.push_back(key);
-                            while self.cover_textures.len() > COVER_CACHE_LIMIT {
-                                let Some(oldest) = self.cover_order.pop_front() else {
-                                    break;
-                                };
-                                self.cover_textures.remove(&oldest);
-                                self.cover_tints.remove(&oldest);
-                            }
+                            self.cover_textures.insert(key, CachedCover {
+                                texture,
+                                tint: dominant_cover_tint(bitmap.width, bitmap.height, &bitmap.rgba),
+                                last_used: ctx.cumulative_pass_nr(),
+                            });
                         }
                         Err(_) => {
                             self.cover_failed.insert(key, now_ms());
@@ -3690,7 +3700,7 @@ impl ReaderApp {
         &mut self,
         ctx: &egui::Context,
         key: (usize, usize, usize),
-        result: Result<PageBitmap, String>,
+        result: Result<egui::ColorImage, String>,
     ) {
         self.page_loading = false;
         if self.current_key != Some(key) {
@@ -3698,7 +3708,7 @@ impl ReaderApp {
         }
         match result {
             Ok(bitmap) => {
-                let (texture, size) = page_texture_from_bitmap(ctx, key, &bitmap);
+                let (texture, size) = page_texture_from_bitmap(ctx, key, bitmap);
                 self.current = Some(CurrentPage { texture, size });
                 self.page_error = None;
             }
@@ -5078,18 +5088,7 @@ impl ReaderApp {
             ));
         }
         if !manga.path.as_os_str().is_empty() {
-            if manga.path.is_dir() {
-                for name in [
-                    "cover.jpg", "cover.jpeg", "cover.png", "cover.webp", "cover.JPG", "cover.PNG",
-                    "Cover.jpg", "Cover.png", "folder.jpg", "folder.png",
-                ] {
-                    let file = manga.path.join(name);
-                    if file.is_file() {
-                        return Some(format!("file:{}", file.to_string_lossy()));
-                    }
-                }
-            }
-            // Otherwise extract the cover from the first page (CBZ/CBR/CB7/CBT/EPUB/folder).
+            // The worker checks explicit cover files before extracting a page.
             return Some(format!("localcover:{}", manga.path.to_string_lossy()));
         }
         None
@@ -5097,121 +5096,11 @@ impl ReaderApp {
 
     fn manga_cover_tint(&self, manga_idx: usize) -> Option<egui::Color32> {
         let key = self.manga_cover_key(manga_idx)?;
-        self.cover_tints.get(&key).copied()
-    }
-
-    fn request_cover(&mut self, ctx: &egui::Context, key: &str) {
-        if self.cover_textures.contains_key(key) || self.cover_pending.contains(key) {
-            return;
-        }
-        if let Some(&failed_at) = self.cover_failed.get(key) {
-            let elapsed = now_ms().saturating_sub(failed_at);
-            if elapsed < COVER_RETRY_AFTER_MS {
-                ctx.request_repaint_after(std::time::Duration::from_millis(
-                    COVER_RETRY_AFTER_MS - elapsed + 50,
-                ));
-                return;
-            }
-            self.cover_failed.remove(key);
-        }
-        self.cover_pending.insert(key.to_string());
-        let tx = self.ext_tx.clone();
-        let ctx2 = ctx.clone();
-        let key_owned = key.to_string();
-        thread::spawn(move || {
-            let remote = key_owned.starts_with("url:")
-                || key_owned.starts_with("http://")
-                || key_owned.starts_with("https://");
-            let cache_path = if remote {
-                thumbnail_cache_path(&key_owned)
-            } else {
-                None
-            };
-            let result: Result<CoverBitmap, String> = if let Some(path) = &cache_path {
-                // Fast path: disk-cached 240x360 thumbnail (tiny decode, no network).
-                let cached = fs::read(path)
-                    .ok()
-                    .and_then(|bytes| decode_cover_thumbnail(&bytes).ok());
-                if let Some((width, height, rgba)) = cached {
-                    Ok(CoverBitmap {
-                        width,
-                        height,
-                        rgba,
-                    })
-                } else {
-                    let url_for_fetch = key_owned
-                        .strip_prefix("url:")
-                        .unwrap_or(key_owned.as_str());
-                    let fetched = fetch_remote_cover_bytes(url_for_fetch);
-                    match fetched {
-                        Ok(bytes) => match decode_cover_thumbnail(&bytes) {
-                            Ok((width, height, rgba)) => {
-                                // Persist a small re-encoded JPEG thumb so future loads are instant.
-                                if let Some(image) =
-                                    image::RgbaImage::from_raw(width as u32, height as u32, rgba.clone())
-                                {
-                                    let mut jpeg = Vec::new();
-                                    if image::DynamicImage::ImageRgba8(image)
-                                        .write_to(
-                                            &mut std::io::Cursor::new(&mut jpeg),
-                                            image::ImageFormat::Jpeg,
-                                        )
-                                        .is_ok()
-                                    {
-                                        if let Some(parent) = path.parent() {
-                                            let _ = fs::create_dir_all(parent);
-                                        }
-                                        let _ = fs::write(path, &jpeg);
-                                    }
-                                }
-                                Ok(CoverBitmap {
-                                    width,
-                                    height,
-                                    rgba,
-                                })
-                            }
-                            Err(error) => Err(error),
-                        },
-                        Err(error) => Err(error),
-                    }
-                }
-            } else if let Some(local_path) = key_owned.strip_prefix("localcover:") {
-                local::cover_bytes(std::path::Path::new(local_path)).and_then(|bytes| {
-                    decode_cover_thumbnail(&bytes).map(|(width, height, rgba)| CoverBitmap {
-                        width,
-                        height,
-                        rgba,
-                    })
-                })
-            } else {
-                let source_bytes = if let Some(path) = key_owned.strip_prefix("file:") {
-                    fs::read(path).map_err(|e| crate::trf!("kapak okunamadı: {e}", "could not read cover: {e}"))
-                } else {
-                    fetch_remote_cover_bytes(&key_owned)
-                };
-                source_bytes.and_then(|bytes| {
-                    decode_cover_thumbnail(&bytes).map(|(width, height, rgba)| CoverBitmap {
-                        width,
-                        height,
-                        rgba,
-                    })
-                })
-            };
-            let _ = tx.send(ExtMsg::CoverLoaded {
-                key: key_owned,
-                result,
-            });
-            ctx2.request_repaint();
-        });
+        self.cover_textures.get(&key)?.tint
     }
 
     fn cover_texture(&mut self, ctx: &egui::Context, manga_idx: usize) -> Option<egui::TextureHandle> {
-        let key = self.manga_cover_key(manga_idx)?;
-        if let Some(texture) = self.cover_textures.get(&key) {
-            return Some(texture.clone());
-        }
-        self.request_cover(ctx, &key);
-        None
+        self.cover_for_key(ctx, self.manga_cover_key(manga_idx)?)
     }
 
     fn url_cover(&mut self, ctx: &egui::Context, url: &str) -> Option<egui::TextureHandle> {
@@ -5219,11 +5108,38 @@ impl ReaderApp {
         if url.is_empty() {
             return None;
         }
-        let key = format!("url:{url}");
-        if let Some(texture) = self.cover_textures.get(&key) {
-            return Some(texture.clone());
+        self.cover_for_key(ctx, format!("url:{url}"))
+    }
+
+    fn cover_for_key(&mut self, ctx: &egui::Context, key: String) -> Option<egui::TextureHandle> {
+        if let Some(cover) = self.cover_textures.get_mut(&key) {
+            cover.last_used = ctx.cumulative_pass_nr();
+            return Some(cover.texture.clone());
         }
-        self.request_cover(ctx, &key);
+        if self.cover_pending.contains(&key) {
+            return None;
+        }
+        if let Some(&failed_at) = self.cover_failed.get(&key) {
+            let elapsed = now_ms().saturating_sub(failed_at);
+            if elapsed < COVER_RETRY_AFTER_MS {
+                ctx.request_repaint_after(std::time::Duration::from_millis(
+                    COVER_RETRY_AFTER_MS - elapsed + 50,
+                ));
+                return None;
+            }
+            self.cover_failed.remove(&key);
+        }
+        if self.cover_pending.len() >= COVER_LOAD_LIMIT {
+            return None;
+        }
+        self.cover_pending.insert(key.clone());
+        let tx = self.ext_tx.clone();
+        let ctx2 = ctx.clone();
+        thread::spawn(move || {
+            let result = load_cover(&key);
+            let _ = tx.send(ExtMsg::CoverLoaded { key, result });
+            ctx2.request_repaint();
+        });
         None
     }
 
@@ -5339,6 +5255,9 @@ impl ReaderApp {
                 return None;
             }
             self.online_cover_failed.remove(&key);
+        }
+        if self.online_cover_pending.len() >= COVER_LOAD_LIMIT {
+            return None;
         }
         self.online_cover_pending.insert(key);
         let tx = self.ext_tx.clone();
@@ -5714,8 +5633,9 @@ impl ReaderApp {
                 ui.spacing_mut().item_spacing = egui::vec2(spacing, 0.0);
                 ui.add_space(side_pad);
                 for &manga_idx in chunk {
-                    let (rect, response) =
-                        ui.allocate_exact_size(egui::vec2(cell_w, cell_h), egui::Sense::click());
+                    let Some((rect, response)) = visible_cover_slot(ui, egui::vec2(cell_w, cell_h)) else {
+                        continue;
+                    };
                     let title = self.mangas[manga_idx].name.clone();
                     let count = self.mangas[manga_idx].chapter_count;
                     let new_count = self
@@ -6474,10 +6394,9 @@ impl ReaderApp {
                     ui.add_space(4.0);
                     for (name, entry) in &items {
                         let avail_w = ui.available_width();
-                        let (rect, response) = ui.allocate_exact_size(
-                            egui::vec2(avail_w, 96.0),
-                            egui::Sense::click(),
-                        );
+                        let Some((rect, response)) = visible_cover_slot(ui, egui::vec2(avail_w, 96.0)) else {
+                            continue;
+                        };
                         let inner = egui::Rect::from_min_max(
                             egui::pos2(rect.left() + 10.0, rect.top() + 2.0),
                             egui::pos2(rect.right() - 10.0, rect.bottom() - 2.0),
@@ -6652,27 +6571,6 @@ impl ReaderApp {
                 crate::i18n::t("Okuduğunuz bölümler burada listelenir."),
             );
         } else {
-            let mut covers: HashMap<String, Option<egui::TextureHandle>> = HashMap::new();
-            for (manga_name, ..) in &entries {
-                if covers.contains_key(manga_name) {
-                    continue;
-                }
-                let texture = if let Some(idx) = self.mangas.iter().position(|m| &m.name == manga_name) {
-                    self.cover_texture(ctx, idx)
-                } else {
-                    let thumbnail = self
-                        .history_meta
-                        .get(manga_name)
-                        .map(|meta| meta.thumbnail.clone())
-                        .unwrap_or_default();
-                    if thumbnail.is_empty() {
-                        None
-                    } else {
-                        self.url_cover(ctx, &thumbnail)
-                    }
-                };
-                covers.insert(manga_name.clone(), texture);
-            }
             let now = now_ms();
             let mut open_request: Option<(String, String, usize)> = None;
             let mut delete_request: Option<(String, String)> = None;
@@ -6683,10 +6581,9 @@ impl ReaderApp {
                     ui.add_space(4.0);
                     for (manga_name, chapter_name, page, total, at) in &entries {
                         let avail_w = ui.available_width();
-                        let (rect, response) = ui.allocate_exact_size(
-                            egui::vec2(avail_w, 96.0),
-                            egui::Sense::click(),
-                        );
+                        let Some((rect, response)) = visible_cover_slot(ui, egui::vec2(avail_w, 96.0)) else {
+                            continue;
+                        };
                         let inner = egui::Rect::from_min_max(
                             egui::pos2(rect.left() + 10.0, rect.top() + 2.0),
                             egui::pos2(rect.right() - 10.0, rect.bottom() - 2.0),
@@ -6713,8 +6610,13 @@ impl ReaderApp {
                             egui::pos2(inner.left() + 12.0, inner.top() + 8.0),
                             egui::vec2(54.0, 76.0),
                         );
-                        let texture = covers.get(manga_name).and_then(|opt| opt.as_ref());
-                        ui_theme::paint_cover(ui, &pal, cover_rect, texture, manga_name, 8.0);
+                        let texture = if let Some(idx) = self.mangas.iter().position(|m| &m.name == manga_name) {
+                            self.cover_texture(ctx, idx)
+                        } else {
+                            let url = self.history_meta.get(manga_name).map(|meta| meta.thumbnail.clone());
+                            url.and_then(|url| self.url_cover(ctx, &url))
+                        };
+                        ui_theme::paint_cover(ui, &pal, cover_rect, texture.as_ref(), manga_name, 8.0);
                         let text_x = cover_rect.right() + 16.0;
                         let max_w = (del_rect.left() - 12.0 - text_x).max(60.0);
                         let title_font = ui_theme::font_medium(15.5);
@@ -7278,10 +7180,11 @@ impl ReaderApp {
         if total_sources == 0 {
             return;
         }
-        struct GlobalSection {
+        let results = std::mem::take(&mut self.global_results);
+        struct GlobalSection<'a> {
             source_idx: usize,
             name: String,
-            state: Option<Result<Vec<SearchResult>, String>>,
+            state: Option<&'a Result<Vec<SearchResult>, String>>,
         }
         let sections: Vec<GlobalSection> = self
             .global_sources
@@ -7291,11 +7194,10 @@ impl ReaderApp {
                     .online_sources
                     .get(src_idx)
                     .map(|source| display_source_name(&source.name))?;
-                let state = self
-                    .global_results
+                let state = results
                     .iter()
                     .find(|done| done.source_idx == src_idx)
-                    .map(|done| done.result.clone());
+                    .map(|done| &done.result);
                 Some(GlobalSection {
                     source_idx: src_idx,
                     name,
@@ -7311,7 +7213,7 @@ impl ReaderApp {
             .show(ui, |ui| {
                 ui.add_space(6.0);
                 for section in &sections {
-                    match &section.state {
+                    match section.state {
                         None => {
                             ui.horizontal(|ui| {
                                 ui.add_space(18.0);
@@ -7402,6 +7304,7 @@ impl ReaderApp {
                 }
                 ui.add_space(20.0);
             });
+        self.global_results = results;
         if let Some((source_idx, result)) = open_result {
             self.open_from_global(ctx, source_idx, &result);
         }
@@ -7572,8 +7475,7 @@ impl ReaderApp {
                 );
             });
         }
-        let results = self.online_results.clone();
-        if results.is_empty() {
+        if self.online_results.is_empty() {
             ui.add_space(18.0);
             if self.online_searching {
                 ui_theme::empty_state(
@@ -7595,6 +7497,7 @@ impl ReaderApp {
             ui.add_space(16.0);
             return;
         }
+        let results = std::mem::take(&mut self.online_results);
         let mut open_result: Option<SearchResult> = None;
         let gen = self.online_search_gen;
         egui::ScrollArea::vertical()
@@ -7608,6 +7511,7 @@ impl ReaderApp {
                 }
                 ui.add_space(18.0);
             });
+        self.online_results = results;
         if let Some(result) = open_result {
             self.open_online_manga(ctx, &result);
         }
@@ -7625,7 +7529,6 @@ impl ReaderApp {
         } else {
             crate::i18n::t("Önerilenler")
         };
-        let results = self.suggest_results.clone();
         let loading = self.suggest_loading;
         let error = self.suggest_error.clone();
         let has_more = self.suggest_has_more;
@@ -7636,7 +7539,7 @@ impl ReaderApp {
             None => format!("sugg_scroll_none_{is_latest}"),
         };
         let mut retry = false;
-        if results.is_empty() {
+        if self.suggest_results.is_empty() {
             ui.add_space(16.0);
             if loading {
                 ui_theme::empty_state(
@@ -7692,6 +7595,7 @@ impl ReaderApp {
             }
             return;
         }
+        let results = std::mem::take(&mut self.suggest_results);
         let mut open_result: Option<SearchResult> = None;
         let mut load_more = false;
         egui::ScrollArea::vertical()
@@ -7757,6 +7661,7 @@ impl ReaderApp {
                 });
                 ui.add_space(24.0);
             });
+        self.suggest_results = results;
         if let Some(result) = open_result {
             self.open_online_manga(ctx, &result);
         }
@@ -7788,8 +7693,9 @@ impl ReaderApp {
                 ui.add_space(side_pad);
                 for (offset, result) in chunk.iter().enumerate() {
                     let result_idx = chunk_idx * cols + offset;
-                    let (rect, response) =
-                        ui.allocate_exact_size(egui::vec2(cell_w, cell_h), egui::Sense::click());
+                    let Some((rect, response)) = visible_cover_slot(ui, egui::vec2(cell_w, cell_h)) else {
+                        continue;
+                    };
                     let texture = self.result_cover(ctx, source_idx, result);
                     let cover_rect = egui::Rect::from_min_size(rect.min, egui::vec2(cell_w, cover_h));
                     if response.hovered() {
@@ -10067,7 +9973,7 @@ impl ReaderApp {
             }
             return;
         }
-        let reverse = self.reading_mode == ReadingMode::Rtl;        let reverse = self.reading_mode == ReadingMode::Rtl;
+        let reverse = self.reading_mode == ReadingMode::Rtl;
         let page_data = self.current.as_ref().map(|page| (page.texture.id(), page.size));
         if let Some((texture_id, [w, h])) = page_data {
             let (wf, hf) = (w as f32, h as f32);
@@ -11195,23 +11101,61 @@ fn decode_icon_bitmap(bytes: &[u8]) -> Result<CoverBitmap, String> {
     } else {
         decoded
     };
-    let rgba = resized.to_rgba8();
-    Ok(CoverBitmap {
-        width: rgba.width() as usize,
-        height: rgba.height() as usize,
-        rgba: rgba.into_raw(),
-    })
+    Ok(cover_bitmap(resized))
 }
 
-fn decode_cover_thumbnail(bytes: &[u8]) -> Result<(usize, usize, Vec<u8>), String> {
-    let decoded = image::load_from_memory(bytes).map_err(|e| crate::trf!("görsel çözülemedi: {e}", "could not decode image: {e}"))?;
-    let resized = decoded.thumbnail(240, 360);
-    let rgba = resized.to_rgba8();
-    Ok((
-        rgba.width() as usize,
-        rgba.height() as usize,
-        rgba.into_raw(),
-    ))
+fn load_cover(key: &str) -> Result<CoverBitmap, String> {
+    let cache = key
+        .strip_prefix("url:")
+        .and_then(|_| thumbnail_cache_path(key));
+    if let Some(path) = &cache {
+        if let Some(image) = fs::read(path)
+            .ok()
+            .and_then(|bytes| image::load_from_memory(&bytes).ok())
+        {
+            if image.width() <= 240 && image.height() <= 360 {
+                return Ok(cover_bitmap(image));
+            }
+        }
+    }
+    let bytes = if let Some(path) = key.strip_prefix("localcover:") {
+        local::cover_bytes(Path::new(path))?
+    } else {
+        fetch_remote_cover_bytes(key.strip_prefix("url:").unwrap_or(key))?
+    };
+    let image = image::load_from_memory(&bytes)
+        .map_err(|e| crate::trf!("görsel çözülemedi: {e}", "could not decode image: {e}"))?;
+    drop(bytes);
+    let thumbnail = if image.width() > 240 || image.height() > 360 {
+        image.thumbnail(240, 360)
+    } else {
+        image
+    };
+    if let Some(path) = cache {
+        // Encode before consuming the thumbnail, without copying its RGBA buffer.
+        if let Err(error) = save_thumbnail(&path, &thumbnail) {
+            eprintln!("Cannot cache cover {}: {error}", path.display());
+        }
+    }
+    Ok(cover_bitmap(thumbnail))
+}
+
+fn save_thumbnail(path: &Path, thumbnail: &image::DynamicImage) -> image::ImageResult<()> {
+    let mut jpeg = std::io::Cursor::new(Vec::new());
+    thumbnail.write_to(&mut jpeg, image::ImageFormat::Jpeg)?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, jpeg.into_inner())?;
+    Ok(())
+}
+
+fn cover_bitmap(image: image::DynamicImage) -> CoverBitmap {
+    CoverBitmap {
+        width: image.width() as usize,
+        height: image.height() as usize,
+        rgba: image.into_rgba8().into_raw(),
+    }
 }
 
 fn fnv1a_hex(text: &str) -> String {
@@ -11233,67 +11177,56 @@ fn thumbnail_cache_path(key: &str) -> Option<PathBuf> {
 
 /// Decodes a page image on a worker thread: crops fully transparent top/bottom rows and flattens
 /// translucent pixels onto white paper so adjacent webtoon pages meet without dark seams.
-fn decode_page_bitmap(bytes: &[u8]) -> Result<PageBitmap, String> {
-    let decoded =
-        image::load_from_memory(bytes).map_err(|error| crate::trf!("Görsel çözülemedi: {error}", "Could not decode image: {error}"))?;
-    let rgba = decoded.to_rgba8();
-    let (full_w, full_h) = (rgba.width() as usize, rgba.height() as usize);
-    let (top, bottom) = {
-        let raw = rgba.as_raw();
-        let row_has_content = |y: usize| {
-            raw[y * full_w * 4..(y + 1) * full_w * 4]
-                .chunks_exact(4)
-                .any(|pixel| pixel[3] > 8)
-        };
-        let mut top = 0usize;
-        while top < full_h && !row_has_content(top) {
-            top += 1;
-        }
-        let mut bottom = full_h;
-        if top < full_h {
-            while bottom > top + 1 && !row_has_content(bottom - 1) {
-                bottom -= 1;
-            }
-        }
-        (top, bottom)
-    };
-    let (width, height, mut pixels) = if top < full_h && (top > 0 || bottom < full_h) {
-        let cropped = image::imageops::crop_imm(
-            &rgba,
-            0,
-            top as u32,
-            full_w as u32,
-            (bottom - top) as u32,
+fn decode_page_bitmap(bytes: &[u8]) -> Result<egui::ColorImage, String> {
+    let decoded = image::load_from_memory(bytes).map_err(|error| {
+        crate::trf!(
+            "Görsel çözülemedi: {error}",
+            "Could not decode image: {error}"
         )
-        .to_image();
-        (full_w, bottom - top, cropped.into_raw())
-    } else {
-        (full_w, full_h, rgba.into_raw())
-    };
-    for pixel in pixels.chunks_exact_mut(4) {
-        let alpha = pixel[3] as u32;
-        if alpha < 255 {
-            let inverse = 255 - alpha;
-            for channel in 0..3 {
-                pixel[channel] = ((pixel[channel] as u32 * alpha + 255 * inverse) / 255) as u8;
-            }
-            pixel[3] = 255;
-        }
+    })?;
+    // Build the upload buffer on the worker. Most scans are opaque JPEGs, so
+    // they need neither an intermediate RGBA image nor a transparency pass.
+    let size = [decoded.width() as usize, decoded.height() as usize];
+    if let Some(gray) = decoded.as_luma8() {
+        return Ok(egui::ColorImage::from_gray(size, gray.as_raw()));
     }
-    Ok(PageBitmap {
-        width,
-        height,
-        rgba: pixels,
+    if let Some(rgb) = decoded.as_rgb8() {
+        return Ok(egui::ColorImage::from_rgb(size, rgb.as_raw()));
+    }
+
+    let rgba = decoded.into_rgba8();
+    let [width, height] = size;
+    let row_has_content = |y: &usize| {
+        rgba.as_raw()[y * width * 4..(y + 1) * width * 4]
+            .chunks_exact(4)
+            .any(|pixel| pixel[3] > 8)
+    };
+    // Keep the original height for a completely transparent page.
+    let top = (0..height).find(row_has_content).unwrap_or(0);
+    let bottom = (top..height)
+        .rfind(row_has_content)
+        .map_or(height, |y| y + 1);
+    let pixels = rgba.as_raw()[top * width * 4..bottom * width * 4]
+        .chunks_exact(4)
+        .map(|pixel| {
+            let alpha = u32::from(pixel[3]);
+            let flatten =
+                |channel: u8| ((u32::from(channel) * alpha + 255 * (255 - alpha)) / 255) as u8;
+            egui::Color32::from_rgb(flatten(pixel[0]), flatten(pixel[1]), flatten(pixel[2]))
+        })
+        .collect();
+    Ok(egui::ColorImage {
+        size: [width, bottom - top],
+        pixels,
     })
 }
 
 fn page_texture_from_bitmap(
     ctx: &egui::Context,
     key: (usize, usize, usize),
-    bitmap: &PageBitmap,
+    color: egui::ColorImage,
 ) -> (egui::TextureHandle, [usize; 2]) {
-    let size = [bitmap.width, bitmap.height];
-    let color = egui::ColorImage::from_rgba_unmultiplied(size, &bitmap.rgba);
+    let size = color.size;
     let texture = ctx.load_texture(
         format!("page-{}-{}-{}", key.0, key.1, key.2),
         color,
@@ -11828,6 +11761,7 @@ impl eframe::App for ReaderApp {
         }
         self.captcha.ui(ctx);
         self.local_picker_ui(ctx);
+        trim_covers(&mut self.cover_textures, ctx.cumulative_pass_nr());
     }
 }
 
@@ -12102,12 +12036,87 @@ mod tests {
             .unwrap();
         let bitmap = decode_page_bitmap(&bytes).unwrap();
         // Rows 0-1 and 3-5 contain no visible pixels and are cropped -> only row 2 remains.
-        assert_eq!((bitmap.width, bitmap.height), (4, 1));
+        assert_eq!(bitmap.size, [4, 1]);
         // Opaque red stays red; half red overlays white paper; transparent pixels become white.
-        assert_eq!(&bitmap.rgba[0..4], &[255, 0, 0, 255]);
-        assert_eq!(&bitmap.rgba[4..8], &[255, 127, 127, 255]);
-        assert_eq!(&bitmap.rgba[8..12], &[255, 255, 255, 255]);
-        assert_eq!(&bitmap.rgba[12..16], &[255, 255, 255, 255]);
+        assert_eq!(bitmap.pixels[0].to_array(), [255, 0, 0, 255]);
+        assert_eq!(bitmap.pixels[1].to_array(), [255, 127, 127, 255]);
+        assert_eq!(bitmap.pixels[2].to_array(), [255, 255, 255, 255]);
+        assert_eq!(bitmap.pixels[3].to_array(), [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn opaque_pages_keep_their_dimensions_channels_and_brightness() {
+        for (image, expected) in [
+            (
+                image::DynamicImage::ImageLuma8(image::GrayImage::from_pixel(3, 2, image::Luma([91]))),
+                [91, 91, 91, 255],
+            ),
+            (
+                image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+                    3,
+                    2,
+                    image::Rgb([7, 191, 250]),
+                )),
+                [7, 191, 250, 255],
+            ),
+            (
+                image::DynamicImage::ImageRgba8(image::RgbaImage::new(3, 2)),
+                [255; 4],
+            ),
+        ] {
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+            let page = decode_page_bitmap(bytes.get_ref()).unwrap();
+            assert_eq!(page.size, [3, 2]);
+            assert_eq!(page.pixels.len(), 6);
+            assert!(page.pixels.iter().all(|p| p.to_array() == expected));
+        }
+    }
+
+    #[test]
+    fn cache_evicts_old_covers_but_keeps_every_visible_texture() {
+        let ctx = egui::Context::default();
+        let texture = ctx.load_texture(
+            "cover",
+            egui::ColorImage::new([1, 1], egui::Color32::WHITE),
+            Default::default(),
+        );
+        let mut covers = HashMap::new();
+        for i in 0..COVER_CACHE_LIMIT + 2 {
+            covers.insert(
+                i.to_string(),
+                CachedCover {
+                    texture: texture.clone(),
+                    tint: None,
+                    last_used: if i == 1 { 1 } else { 2 },
+                },
+            );
+        }
+        trim_covers(&mut covers, 2);
+        assert!(!covers.contains_key("1"));
+        assert_eq!(covers.len(), COVER_CACHE_LIMIT + 1);
+        covers.get_mut("2").unwrap().last_used = 3;
+        trim_covers(&mut covers, 3);
+        assert!(covers.contains_key("2"));
+        assert_eq!(covers.len(), COVER_CACHE_LIMIT);
+    }
+
+    #[test]
+    fn clipped_covers_keep_their_space_without_requesting_the_whole_list() {
+        egui::__run_test_ui(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let start = ui.next_widget_position();
+            let size = egui::vec2(80.0, 100.0);
+            ui.set_clip_rect(egui::Rect::from_min_size(
+                start + egui::vec2(0.0, 235.0),
+                size,
+            ));
+            let visible: Vec<_> = (0..120)
+                .filter(|_| visible_cover_slot(ui, size).is_some())
+                .collect();
+            assert_eq!(visible, [2, 3]);
+            assert_eq!(ui.next_widget_position().y - start.y, 12000.0);
+        });
     }
 
     #[test]

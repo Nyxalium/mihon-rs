@@ -278,7 +278,7 @@ impl Worker {
             if trimmed.is_empty() {
                 continue;
             }
-            let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
+            let Ok(mut value) = serde_json::from_str::<Value>(trimmed) else {
                 // Not protocol JSON (unexpected noise on stdout); ignore and keep reading.
                 continue;
             };
@@ -286,7 +286,7 @@ impl Worker {
                 continue;
             }
             if value.get("ok").and_then(Value::as_bool) == Some(true) {
-                return Ok(value.get("result").cloned().unwrap_or(Value::Null));
+                return Ok(value.get_mut("result").map(Value::take).unwrap_or(Value::Null));
             }
             let message = value
                 .get("error")
