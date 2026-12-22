@@ -618,6 +618,7 @@ pub enum Icon {
     Clean,
     Cloud,
     File,
+    Translate,
 }
 
 pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32, stroke_w: f32) {
@@ -817,6 +818,15 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             line(&[(14.0, 3.6), (14.0, 7.6), (18.0, 7.6)]);
             line(&[(8.8, 12.4), (15.2, 12.4)]);
             line(&[(8.8, 16.0), (15.2, 16.0)]);
+        }
+        Icon::Translate => {
+            // "A" + character strokes, Material translate style.
+            line(&[(3.2, 16.0), (7.3, 5.2), (11.4, 16.0)]);
+            line(&[(4.9, 12.4), (9.7, 12.4)]);
+            line(&[(14.0, 8.2), (20.8, 8.2)]);
+            line(&[(17.4, 5.2), (17.4, 8.2)]);
+            line(&[(19.7, 8.2), (15.2, 16.4)]);
+            line(&[(15.8, 8.2), (20.5, 16.4)]);
         }
     }
 }

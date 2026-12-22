@@ -80,7 +80,27 @@ fn finish(result: Result<(), String>) -> ExitCode {
 }
 
 fn cmd_open(args: &[String]) -> Result<(), String> {
-    let default_library = PathBuf::from("library");
+    let mut default_library = PathBuf::from("library");
+    if !default_library.is_dir() {
+        // Double-clicking target/<profile>/mihon-rs.exe runs with that folder as the
+        // working directory, so resolve the repo-root `library` folder next to it.
+        if let Ok(exe) = std::env::current_exe() {
+            let in_target_profile = exe
+                .parent()
+                .and_then(|dir| dir.file_name())
+                .is_some_and(|name| name == "debug" || name == "release");
+            if let Some(repo_root) = exe
+                .parent()
+                .and_then(|dir| dir.parent())
+                .and_then(|dir| dir.parent())
+            {
+                let candidate = repo_root.join("library");
+                if candidate.is_dir() || in_target_profile {
+                    default_library = candidate;
+                }
+            }
+        }
+    }
     let mut library = default_library.clone();
     let mut extra: Vec<PathBuf> = Vec::new();
     if let Some(first_arg) = args.first() {
@@ -93,7 +113,7 @@ fn cmd_open(args: &[String]) -> Result<(), String> {
         }
     }
     if !library.is_dir() {
-        if library == default_library && !extra.is_empty() {
+        if library == default_library {
             std::fs::create_dir_all(&library).map_err(|e| {
                 format!(
                     "cannot create library directory '{}': {e}",

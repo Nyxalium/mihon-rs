@@ -1,6 +1,7 @@
 # Rust build output
 /target/
 /target-linux/
+/translate-core/target/
 
 # Built binaries / pack output (distributed via GitHub Releases instead)
 /dist/
@@ -22,6 +23,8 @@
 /downloads/
 
 # Bundled runtime binaries (too large for the git repo; fetched/placed locally)
+/models/
+/translate-runtime/
 /bridge/jre/
 /bridge/suwayomi/Suwayomi-Server-v2.4.2373.jar
 /bridge/suwayomi/Suwayomi-Server-v2.4.2373-linux-x64.tar.gz

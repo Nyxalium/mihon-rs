@@ -96,6 +96,10 @@ impl ReaderApp {
             if !self.download_active.is_empty() || !self.download_queue.is_empty() {
                 return Err(io::Error::other("Finish or cancel active downloads first."));
             }
+            #[cfg(windows)]
+            if self.translation_busy() {
+                return Err(io::Error::other("Finish or cancel active translations first."));
+            }
             if let Some(m) = self.online_library.get(name) {
                 covers.insert(m.thumbnail.clone());
             }
@@ -123,7 +127,21 @@ impl ReaderApp {
             self.cover_failed.remove(&key);
         }
         if let HistoryDelete::Series(name, _, true) = choice {
+            #[cfg(windows)]
+            let translation_paths: Vec<PathBuf> = self
+                .downloaded
+                .iter()
+                .filter(|((m, _), _)| m == name)
+                .map(|(_, path)| path.clone())
+                .collect();
             downloads::forget_series(&self.download_root, name)?;
+            #[cfg(windows)]
+            {
+                for path in &translation_paths {
+                    self.forget_chapter_translations(path);
+                }
+                let _ = crate::translation::remove_series_cache(&self.download_root, name);
+            }
             self.downloaded.retain(|(m, _), _| m != name);
             self.download_errors.retain(|(m, _), _| m != name);
             if self.online_library.contains_key(name) {

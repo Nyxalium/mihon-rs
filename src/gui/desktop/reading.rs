@@ -7,6 +7,10 @@ impl ReaderApp {
         ctx: &Context,
         p: &Palette,
     ) {
+        #[cfg(windows)]
+        let translation_state = self.reader_translation_ui_state();
+        #[cfg(windows)]
+        let mut translation_clicks = ReaderTranslationUiClicks::default();
         ui.allocate_ui_with_layout(
             vec2(ui.available_width(), 54.),
             Layout::left_to_right(Align::Center),
@@ -26,11 +30,30 @@ impl ReaderApp {
                 };
                 let font = font_medium(16.);
                 let chapter = self.chapter().map_or("", |c| c.name.as_str());
+                #[cfg(windows)]
+                let mut reserved = 250.0;
+                #[cfg(windows)]
+                {
+                    if translation_state.info.is_some_and(|info| info.total > 0) {
+                        reserved += 260.0;
+                    }
+                    if translation_state.available {
+                        reserved += 120.0;
+                    }
+                    if translation_state.running {
+                        reserved += 70.0;
+                    }
+                    if translation_state.can_delete {
+                        reserved += 46.0;
+                    }
+                }
+                #[cfg(not(windows))]
+                let reserved = 250.0;
                 let label = ui_theme::ellipsize(
                     ctx,
                     &format!("{}   /   {chapter}", m.name),
                     &font,
-                    ui.available_width() - 250.,
+                    (ui.available_width() - reserved).max(120.),
                 );
                 ui.label(RichText::new(label).font(font).color(p.on_surface));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -50,9 +73,24 @@ impl ReaderApp {
                             self.set_reading_mode(ctx, mode)
                         }
                     }
+                    #[cfg(windows)]
+                    {
+                        let clicks = reader_translation_controls_ui(ui, p, translation_state);
+                        if clicks.toggle {
+                            translation_clicks.toggle = true;
+                        }
+                        if clicks.cancel {
+                            translation_clicks.cancel = true;
+                        }
+                        if clicks.delete {
+                            translation_clicks.delete = true;
+                        }
+                    }
                 });
             },
         );
+        #[cfg(windows)]
+        self.apply_reader_translation_clicks(ctx, translation_clicks);
     }
 
     pub(in crate::gui) fn desktop_reader_tools(&mut self, ui: &mut Ui, ctx: &Context, p: &Palette) {
@@ -90,26 +128,44 @@ impl ReaderApp {
                     }
                     text(
                         ui,
-                        &format!(
-                            "{:.0}%   ·   {} / {}",
-                            self.webtoon_zoom * 100.,
-                            (self.webtoon_focus + 1).min(total),
-                            total
-                        ),
+                        &format!("{:.0}%", self.webtoon_zoom * 100.),
                         14.,
                         p.on_surface,
                     );
+                    if total > 0 {
+                        let current = (self.webtoon_focus + 1).min(total);
+                        let page_label = format!("{current} / {total}");
+                        let response = ui_theme::chip(ui, p, &page_label, false);
+                        let response =
+                            response.on_hover_text(tr("Sayfaya git", "Go to page"));
+                        if response.clicked() {
+                            let page = self.reader_current_page_index().min(total - 1);
+                            self.page_picker_open = true;
+                            self.page_picker_page = page;
+                            self.page_picker_input = (page + 1).to_string();
+                        }
+                    }
                 } else {
                     if total > 0 {
                         let mut value = self.page + 1;
-                        ui.spacing_mut().slider_width = (ui.available_width() - 370.).max(48.);
+                        ui.spacing_mut().slider_width = (ui.available_width() - 400.).max(48.);
                         if ui
                             .add(egui::Slider::new(&mut value, 1..=total).show_value(false))
                             .changed()
                         {
                             self.show_page(ctx, value - 1)
                         }
-                        text(ui, &format!("{} / {total}", value), 14., p.on_surface);
+                        let page_label = format!("{} / {total}", value);
+                        let response = ui_theme::chip(ui, p, &page_label, false);
+                        if response
+                            .on_hover_text(tr("Sayfaya git", "Go to page"))
+                            .clicked()
+                        {
+                            let page = self.page.min(total - 1);
+                            self.page_picker_open = true;
+                            self.page_picker_page = page;
+                            self.page_picker_input = (page + 1).to_string();
+                        }
                     }
                     if tab(
                         ui,

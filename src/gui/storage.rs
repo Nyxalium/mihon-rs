@@ -151,7 +151,7 @@ impl ReaderApp {
         }
     }
 
-    pub(super) fn poll_folder(&mut self, _ctx: &egui::Context) {
+    pub(super) fn poll_folder(&mut self, ctx: &egui::Context) {
         let Some(worker) = &self.folder.worker else {
             return;
         };
@@ -180,6 +180,26 @@ impl ReaderApp {
                 self.folder.pending = path;
             }
             Ok(Outcome::Updated(path, warning)) => {
+                #[cfg(windows)]
+                let warning = {
+                    let old_root = self.download_root.clone();
+                    self.reset_translation_for_root_change(ctx);
+                    let migration = crate::translation::migrate_root_cache(&old_root, &path)
+                        .err()
+                        .map(|error| {
+                            crate::trf!(
+                                "Çeviriler taşınamadı: {error}",
+                                "Translations could not be moved: {error}"
+                            )
+                            .to_string()
+                        });
+                    match (warning, migration) {
+                        (Some(a), Some(b)) => Some(format!("{a} {b}")),
+                        (a, b) => a.or(b),
+                    }
+                };
+                #[cfg(not(windows))]
+                let _ = ctx;
                 self.download_root = path;
                 self.folder = Folder {
                     notice: warning,
@@ -193,7 +213,12 @@ impl ReaderApp {
 
     pub(super) fn folder_controls(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let label = self.download_root.display().to_string();
-        let active = !self.download_active.is_empty() || !self.download_queue.is_empty();
+        let downloading = !self.download_active.is_empty() || !self.download_queue.is_empty();
+        #[cfg(windows)]
+        let translating = self.translation_busy();
+        #[cfg(not(windows))]
+        let translating = false;
+        let active = downloading || translating;
         ui.add(
             egui::Label::new(
                 egui::RichText::new(&label)
@@ -221,10 +246,21 @@ impl ReaderApp {
             return;
         }
         if active {
-            ui.label(tr(
-                "Önce indirmeleri bitirin.",
-                "Finish or cancel queued downloads to change folders.",
-            ));
+            let message = match (downloading, translating) {
+                (true, true) => tr(
+                    "Önce indirmeleri ve çevirileri bitirin.",
+                    "Finish or cancel queued downloads and translations to change folders.",
+                ),
+                (false, true) => tr(
+                    "Önce çevirileri bitirin veya iptal edin.",
+                    "Finish or cancel active translations to change folders.",
+                ),
+                _ => tr(
+                    "Önce indirmeleri bitirin.",
+                    "Finish or cancel queued downloads to change folders.",
+                ),
+            };
+            ui.label(message);
         }
         let mut action = None;
         if let Some(path) = &self.folder.pending {

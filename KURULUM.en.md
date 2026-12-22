@@ -3,10 +3,38 @@
 ## Windows x64
 
 1. Download `mihon-rs-windows-x64-<version>.zip` from GitHub Releases.
-2. Extract the **whole** archive to a folder (`mihon-rs.exe`, `run.cmd`, `bridge/`, `library/` together).
+2. Extract the **whole** archive to a folder (`mihon-rs.exe`, `run.cmd`, `bridge/`, `models/`, the
+   DLLs next to the exe and `library/` together).
 3. Run `run.cmd`. If SmartScreen warns, choose **More info → Run anyway** (unsigned build).
 4. No Java or Rust is required; the release bundles the runtime. Edge/Chrome/Brave is needed only for
    Cloudflare/Turnstile-protected sources (opened hidden off-screen when needed).
+
+### In-app translation (Windows only)
+
+The Windows ZIP bundles the translation models (`models/`) and GPU runtime DLLs (`DirectML.dll`,
+`dxcompiler.dll`, `dxil.dll`, `webgpu_dawn.dll`) next to `mihon-rs.exe`; keep them together.
+
+- Translation works **only for already-downloaded chapters** (CBZ files in the active downloads
+  folder; default `%LOCALAPPDATA%\mihon-rs\downloads`, changeable in **Settings → Downloads**).
+  Online pages, non-downloaded chapters and local-library folders are not translated.
+- Open a downloaded chapter, then press **Translate** in the reader header (Classic and Desktop
+  layouts; paged and Webtoon modes are supported). Or, in a downloaded chapter row of the manga
+  details screen, press the circular progress button to translate the whole chapter in the
+  background without opening the reader.
+- The circular ring shows the translated percentage; the row subtitle and reader header show
+  `translated / total` and remaining pages. Press the ring while it is running (or the **Cancel**
+  button in the reader) to cancel; translated pages already completed are kept. Use the trash icon
+  (with confirmation) to delete all saved translations for that chapter. Deleting downloaded
+  chapters and **Forget series** also remove their saved translations.
+- Translated pages are stored under `%LOCALAPPDATA%\mihon-rs\translations\v1\` (scoped per
+  downloads folder, so equally named chapters in different folders do not collide) and are loaded
+  automatically when you reopen the chapter or restart the app. Moving the downloads folder carries
+  saved translations along.
+- Choose source/target languages in **Settings → Translation** (Classic) or **Settings → Languages
+  → Translation** (Desktop; default Japanese → Turkish). The text translation uses Google Translate,
+  so an internet connection is required; detection/OCR/inpainting run locally with ONNX Runtime
+  (DirectML GPU with CPU fallback). The first translation loads the models (a few seconds). Linux
+  builds do not include translation.
 
 ## Linux x64
 
@@ -33,7 +61,9 @@ or similar). No Java or Rust is required; the release bundles the JRE and Java b
    `https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.json`, then install extensions.
 
 User data on Linux is stored in `~/.local/share/mihon-rs` or `$XDG_DATA_HOME/mihon-rs`
-(`%LOCALAPPDATA%\mihon-rs` on Windows).
+(`%LOCALAPPDATA%\mihon-rs` on Windows). Downloaded chapters live in the active downloads folder
+(default `%LOCALAPPDATA%\mihon-rs\downloads`, configurable in **Settings → Downloads**); the
+Windows translation cache is under `%LOCALAPPDATA%\mihon-rs\translations\v1\`.
 
 ## Adding extensions (all platforms)
 
@@ -78,10 +108,12 @@ Other useful commands:
 
 ## Appearance
 
-Open **More → Settings → Appearance** to change the dark/light theme, **accent color** (blue, purple,
-green, orange, pink, teal), **OLED black** background (pure black surfaces in dark mode), **corner
-rounding** of covers and the **interface scale** (90%–130%). **Reset appearance defaults** restores
-the standard look without affecting your library or extensions.
+Open **Settings → Appearance** to change the layout (**Classic** or **Desktop**), dark/light theme,
+**accent color** (blue, purple, green, orange, pink, teal), **OLED black** background (pure black
+surfaces in dark mode), **corner rounding** of covers and the **interface scale** (90%–130%).
+**Reset appearance defaults** restores the standard look without affecting your library or
+extensions. Reading languages and translation languages live in the Languages page (Desktop) or
+Settings sections (Classic); the download folder is in **Settings → Downloads**.
 
 ## License
 

@@ -350,6 +350,10 @@ impl ReaderApp {
                 },
             );
         });
+        #[cfg(windows)]
+        let translation_languages_changed = draft.translation_source
+            != self.settings.translation_source
+            || draft.translation_target != self.settings.translation_target;
         if draft != self.settings {
             if draft.show_nsfw != self.settings.show_nsfw {
                 self.desktop.catalog_filter.content = None;
@@ -359,6 +363,10 @@ impl ReaderApp {
             }
             self.settings = draft;
             self.settings.save();
+            #[cfg(windows)]
+            if translation_languages_changed {
+                self.cancel_stale_translation_jobs();
+            }
             self.show_nsfw = self.settings.show_nsfw;
             self.dark_theme = self.settings.dark_theme;
             crate::i18n::set_language(self.settings.language);
@@ -422,6 +430,74 @@ impl ReaderApp {
             &mut s.show_nsfw,
             s.reduce_motion,
         );
+        #[cfg(windows)]
+        {
+            section(ui, p, tr("Çeviri", "Translation"));
+            ui.add_space(8.);
+            text(
+                ui,
+                tr(
+                    "Sayfa çevirisi yalnızca indirilmiş bölümlerde kullanılabilir (Windows). Kaynak ve hedef dili seçin; okuyucudaki Çevir düğmesiyle sayfayı çevirin.",
+                    "Page translation is available only for downloaded chapters (Windows). Pick source and target languages, then translate pages with the Translate button in the reader.",
+                ),
+                13.,
+                p.on_surface_variant,
+            );
+            ui.add_space(10.);
+            text(ui, tr("Kaynak dil", "Source language"), 15., p.on_surface);
+            ui.add_space(6.);
+            let mut source = s.translation_source.clone();
+            ui.horizontal_wrapped(|ui| {
+                for &code in crate::translation::SOURCE_LANGS {
+                    if ui_theme::chip(
+                        ui,
+                        p,
+                        crate::translation::language_label(code),
+                        source == code,
+                    )
+                    .clicked()
+                    {
+                        source = code.to_string();
+                    }
+                    ui.add_space(4.);
+                }
+            });
+            if source != s.translation_source && crate::translation::is_source_lang(&source) {
+                s.translation_source = source;
+            }
+            ui.add_space(10.);
+            text(ui, tr("Hedef dil", "Target language"), 15., p.on_surface);
+            ui.add_space(6.);
+            let mut target = s.translation_target.clone();
+            ui.horizontal_wrapped(|ui| {
+                for &code in crate::translation::TARGET_LANGS {
+                    if ui_theme::chip(
+                        ui,
+                        p,
+                        crate::translation::language_label(code),
+                        target == code,
+                    )
+                    .clicked()
+                    {
+                        target = code.to_string();
+                    }
+                    ui.add_space(4.);
+                }
+            });
+            if target != s.translation_target && crate::translation::is_target_lang(&target) {
+                s.translation_target = target;
+            }
+            ui.add_space(10.);
+            text(
+                ui,
+                tr(
+                    "Çeviri için internet bağlantısı gerekir (Google çeviri). Modeller ilk kullanımda yüklenir.",
+                    "Translation needs an internet connection (Google Translate). Models load on first use.",
+                ),
+                12.5,
+                p.on_surface_variant,
+            );
+        }
     }
 
     fn shortcuts(&mut self, ui: &mut Ui, p: &Palette, s: &mut AppSettings) {

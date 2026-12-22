@@ -8,15 +8,15 @@ recognition, reader and Android extension workflow, built with Rust and egui.
 ### Download & run
 
 **Windows x64** (Windows 10/11):
-1. Download `mihon-rs-windows-x64-0.2.1.zip` from [Releases](https://github.com/vvuqar2003-source/mihon-rs/releases).
-2. Extract the **whole** ZIP (`mihon-rs.exe`, `run.cmd`, `bridge/`, `library/` together) and run `run.cmd`.
+1. Download `mihon-rs-windows-x64-0.3.0.zip` from [Releases](https://github.com/vvuqar2003-source/mihon-rs/releases).
+2. Extract the **whole** ZIP (`mihon-rs.exe`, `run.cmd`, `bridge/`, `models/`, the DLLs next to the exe and `library/` together) and run `run.cmd`.
    If SmartScreen warns, choose **More info → Run anyway** (unsigned build).
 
 **Linux x64** (Ubuntu 20.04+/Debian 11+ or similar desktop):
-1. Download `mihon-rs-linux-x64-0.2.1.tar.gz` from [Releases](https://github.com/vvuqar2003-source/mihon-rs/releases).
+1. Download `mihon-rs-linux-x64-0.3.0.tar.gz` from [Releases](https://github.com/vvuqar2003-source/mihon-rs/releases).
 2. Extract and run:
    ```bash
-   tar -xzf mihon-rs-linux-x64-0.2.1.tar.gz
+   tar -xzf mihon-rs-linux-x64-0.3.0.tar.gz
    cd mihon-rs-linux-x64
    chmod +x run.sh mihon-rs bridge/jre/bin/java
    ./run.sh
@@ -45,9 +45,26 @@ Edge, Chrome, Chromium or Brave must be installed (launched hidden/off-screen on
 - Local folders, CBZ/ZIP, CBR/RAR, CB7/7Z, CBT/TAR, EPUB and image files with Mihon-style chapter recognition.
 - Appearance settings: dark/light theme, **accent colors** (blue, purple, green, orange, pink, teal),
   **OLED black** mode, **cover corner rounding** and **interface scale** (90–130%).
+- **Optional Desktop layout:** switch between Classic (default) and Desktop in **Settings → Appearance → Layout**
+  (sidebar navigation, responsive grids, resume carousel, grouped history, separate extension views, reader tools).
+- **Reading languages**, **custom download folder** with verified moves, and **Forget series** cleanup in Settings.
 - Android APK/JAR extensions via embedded Suwayomi/AndroidCompat bridge and bundled JRE (Windows and Linux).
 - Browse/search across sources, catalog install/update/remove, cached extension icons and cover fallbacks.
 - LTR, RTL and continuous Webtoon reader; zoom, fit width, keyboard shortcuts, reading progress.
+- **Page jump:** clicking the page counter in the Classic reader top bar or the Desktop page chip opens a page
+  picker (slider, page number field, First/Last/Go). Works in paged and Webtoon modes; Webtoon loads missing
+  pages up to the chosen page and scrolls to it.
+- **In-app translation (Windows, downloaded chapters only):** embedded Rust translation core
+  (`comic-translate-core`) with bundled ONNX detection/OCR/inpainting models; no separate translation
+  app. Works for CBZ chapters in the active downloads folder (default `%LOCALAPPDATA%\mihon-rs\downloads`,
+  customizable in **Settings → Downloads**). Page translation in paged and Webtoon modes plus batch chapter
+  translation from the chapter list in both Classic and Desktop layouts. Circular progress shows
+  translated/remaining pages and percentage; cancel from chapter list or reader; delete saved translations
+  with confirmation. Translated pages are stored as JPEG under `%LOCALAPPDATA%\mihon-rs\translations\v1\`
+  (scoped per downloads folder, moved with the folder) and reloaded automatically when a chapter/app is
+  reopened. Two parallel workers + paged read-ahead. Source/target languages are in **Settings → Translation**
+  (Classic) or **Settings → Languages → Translation** (Desktop; internet required for Google Translate;
+  default Japanese → Turkish).
 - Online update tracking with badges, parallel chapter downloads with segmented HTTP Range resume.
 - Performance: visible-only cover loading with a pass-aware cache, worker-thread page preparation
   (direct RGB/grayscale fast paths), zero-copy chapter lists and cached library sort keys.
@@ -58,7 +75,7 @@ Edge, Chrome, Chromium or Brave must be installed (launched hidden/off-screen on
 Requires Rust (`rustup`), the `bridge/` runtime (JRE + `Suwayomi-Server` JAR + compiled bridge classes;
 included in the release archives, excluded from Git) and Java 17+ to compile the bridge.
 
-- **Windows:** `cargo build --release`, `.\test.cmd`, `.\package_release.ps1 -Version 0.2.1` (ZIP + SHA-256).
+- **Windows:** `cargo build --release`, `.\test.cmd`, `.\package_release.ps1 -Version 0.3.0` (ZIP + SHA-256).
 - **Linux:** run `bridge/build_bridge.sh` and `bridge/build_suwayomi.sh`, then `cargo build --release --locked`;
   the packaging steps are in `packaging/linux-release.yml` (move it to `.github/workflows/` to run it in CI).
 - **Cross-compiling from Windows to Linux:** `cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.31`
@@ -84,15 +101,15 @@ egui ile yazılmış Windows ve Linux masaüstü portudur.
 ### İndirme ve çalıştırma
 
 **Windows x64** (Windows 10/11):
-1. [Releases](https://github.com/vvuqar2003-source/mihon-rs/releases) sayfasından `mihon-rs-windows-x64-0.2.1.zip` indir.
-2. ZIP'i **tamamen** bir klasöre çıkar (`mihon-rs.exe`, `run.cmd`, `bridge/`, `library/` birlikte kalsın) ve
+1. [Releases](https://github.com/vvuqar2003-source/mihon-rs/releases) sayfasından `mihon-rs-windows-x64-0.3.0.zip` indir.
+2. ZIP'i **tamamen** bir klasöre çıkar (`mihon-rs.exe`, `run.cmd`, `bridge/`, `models/`, exe yanındaki DLL'ler ve `library/` birlikte kalsın) ve
    `run.cmd` dosyasını çalıştır. SmartScreen uyarısında **Daha fazla bilgi → Yine de çalıştır** seç.
 
 **Linux x64** (Ubuntu 20.04+/Debian 11+ veya benzeri masaüstü):
-1. [Releases](https://github.com/vvuqar2003-source/mihon-rs/releases) sayfasından `mihon-rs-linux-x64-0.2.1.tar.gz` indir.
+1. [Releases](https://github.com/vvuqar2003-source/mihon-rs/releases) sayfasından `mihon-rs-linux-x64-0.3.0.tar.gz` indir.
 2. Çıkar ve çalıştır:
    ```bash
-   tar -xzf mihon-rs-linux-x64-0.2.1.tar.gz
+   tar -xzf mihon-rs-linux-x64-0.3.0.tar.gz
    cd mihon-rs-linux-x64
    chmod +x run.sh mihon-rs bridge/jre/bin/java
    ./run.sh
@@ -122,9 +139,27 @@ kurulu olmalıdır (gerektiğinde görünmez/ekran dışı açılır).
 - Klasörler, CBZ/ZIP, CBR/RAR, CB7/7Z, CBT/TAR, EPUB ve resim dosyaları; Mihon tarzı bölüm tanıma.
 - Görünüm ayarları: koyu/açık tema, **vurgu renkleri** (mavi, mor, yeşil, turuncu, pembe, turkuaz),
   **OLED siyah** modu, **kapak köşe yuvarlaklığı** ve **arayüz ölçeği** (%90–130).
+- **İsteğe bağlı Masaüstü düzeni:** **Ayarlar → Görünüm → Düzen** bölümünden Klasik (varsayılan) ve
+  Masaüstü arasında geçiş (kenar çubuğu, uyumlu ızgaralar, okumaya devam et karuseli, gruplu geçmiş,
+  ayrı uzantı görünümleri, okuyucu araçları).
+- **Okuma dilleri**, doğrulamalı taşıma ile **özel indirme klasörü** ve **Seriyi unut** temizliği Ayarlar'da.
 - Gömülü Suwayomi/AndroidCompat köprüsü ve JRE ile Android APK/JAR eklentileri (Windows ve Linux).
 - Kaynaklarda arama, katalogdan kurulum/güncelleme/kaldırma, önbellekli eklenti ikonları ve kapak yedekleri.
 - LTR, RTL ve kesintisiz Webtoon okuyucu; yakınlaştırma, genişliğe sığdırma, klavye kısayolları, okuma ilerlemesi.
+- **Sayfaya atlama:** Klasik okuyucu üst çubuğundaki sayfa sayacına veya Masaüstü sayfa rozetine tıklayınca
+  kaydırıcı, sayfa numarası kutusu, İlk/Son ve Git düğmeleri olan sayfa seçici açılır. Sayfa ve Webtoon
+  modlarında çalışır; Webtoon'da hedefe kadarki eksik sayfalar yüklenip görünüm hedef sayfaya kaydırılır.
+- **Uygulama içi çeviri (Windows, yalnızca indirilmiş bölümler):** gömülü Rust çeviri çekirdeği
+  (`comic-translate-core`) ve paketlenmiş ONNX tespit/OCR/inpainting modelleri; ayrı çeviri uygulaması
+  gerekmez. Etkin indirme klasöründeki CBZ bölümlerinde çalışır (varsayılan
+  `%LOCALAPPDATA%\mihon-rs\downloads`, **Ayarlar → İndirilenler** bölümünden değiştirilebilir). Sayfa ve
+  Webtoon modunda sayfa çevirisi, hem Klasik hem Masaüstü düzeninde bölüm listesinden toplu bölüm çevirisi.
+  Dairesel ilerleme göstergesi yüzdeyi, satır ve okuyucu üst çubuğu çevrilen/kalan sayfaları gösterir; bölüm
+  listesinden veya okuyucudan iptal, onaylı silme vardır. Çevrilen sayfalar
+  `%LOCALAPPDATA%\mihon-rs\translations\v1\` altında JPEG olarak saklanır (indirme klasörüne göre ayrılır ve
+  klasörle birlikte taşınır) ve bölüm/uygulama yeniden açıldığında otomatik yüklenir. İki paralel işçi ve
+  sayfa modunda ön-okuma. Kaynak/hedef dil **Ayarlar → Çeviri** (Klasik) veya **Ayarlar → Diller → Çeviri**
+  (Masaüstü) bölümündedir (Google Translate için internet gerekir; varsayılan Japonca → Türkçe).
 - Güncelleme takibi ve rozetler, paralel bölüm indirme, parçalı HTTP Range ile kaldığı yerden devam.
 - Performans: yalnızca görünen kapakların yüklenmesi ve akıllı kapak önbelleği, sayfa görüntülerinin
   arka planda hazırlanması (RGB/gri için doğrudan hızlı yol), bölüm listelerinin kopyalanmaması ve
@@ -135,8 +170,12 @@ kurulu olmalıdır (gerektiğinde görünmez/ekran dışı açılır).
 
 Rust (`rustup`), `bridge/` çalışma zamanı (JRE + `Suwayomi-Server` JAR'ı + derlenmiş köprü sınıfları;
 Release arşivlerinde gelir, Git deposunda yer almaz) ve köprüyü derlemek için Java 17+ gerekir.
+Windows'a özel çeviri özelliği için `package_release.ps1` ayrıca yerel `models/` klasörünü (tespit,
+inpainting, OCR ONNX modelleri ve sözlükleri) ve exe yanına kopyalanan `translate-runtime/` DLL'lerini
+(`DirectML.dll`, `dxcompiler.dll`, `dxil.dll`, `webgpu_dawn.dll`) ister; bunlar Git dışında tutulur ve
+Windows ZIP'ine eklenir. Linux arşivinde çeviri modelleri/DLL'leri bulunmaz.
 
-- **Windows:** `cargo build --release`, `.\test.cmd`, `.\package_release.ps1 -Version 0.2.1` (ZIP + SHA-256).
+- **Windows:** `cargo build --release`, `.\test.cmd`, `.\package_release.ps1 -Version 0.3.0` (ZIP + SHA-256).
 - **Linux:** `bridge/build_bridge.sh` ve `bridge/build_suwayomi.sh` çalıştır, ardından `cargo build --release --locked`;
   paketleme adımları `packaging/linux-release.yml` içindedir (CI'da çalıştırmak için `.github/workflows/` altına taşı).
 - **Windows'tan Linux'a çapraz derleme:** `cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.31`

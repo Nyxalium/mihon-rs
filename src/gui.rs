@@ -854,6 +854,55 @@ struct CurrentPage {
     size: [usize; 2],
 }
 
+#[cfg(windows)]
+#[derive(Clone)]
+struct TranslatedPageUi {
+    texture: egui::TextureHandle,
+    size: [usize; 2],
+}
+
+/// Maximum number of translated page textures kept in memory.
+#[cfg(windows)]
+const TRANSLATION_CACHE_LIMIT: usize = 8;
+/// Upcoming paged-reader pages translated ahead while the current page is ready.
+#[cfg(windows)]
+const PAGED_TRANSLATION_PREFETCH: usize = 2;
+/// Concurrent chapter-list batch translation jobs (matches the worker pool).
+#[cfg(windows)]
+const TRANSLATION_BATCH_MAX_IN_FLIGHT: usize = 2;
+
+/// Bounded progress snapshot passed to chapter rows.
+#[derive(Clone, Copy, Default)]
+struct ChapterTranslationInfo {
+    translated: usize,
+    total: usize,
+    failed: usize,
+    active: bool,
+}
+
+impl ChapterTranslationInfo {
+    fn remaining(self) -> usize {
+        self.total.saturating_sub(self.translated)
+    }
+
+    fn percent(self) -> u32 {
+        if self.total == 0 {
+            0
+        } else {
+            ((self.translated as u64 * 100) / self.total as u64) as u32
+        }
+    }
+}
+
+/// Per-chapter translation progress and batch queue state (Windows only).
+#[cfg(windows)]
+struct ChapterTranslationUi {
+    pages: Vec<String>,
+    translated: HashSet<String>,
+    failed: HashMap<String, String>,
+    active: bool,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Library,
@@ -1004,6 +1053,22 @@ const KEY_SCROLL_SPEED: f32 = 950.0;
 const WEBTOON_PREFETCH_AHEAD: f32 = 2000.0;
 const WEBTOON_PREFETCH_BEHIND: f32 = 1200.0;
 const WEBTOON_PREFETCH_MAX_PER_FRAME: usize = 3;
+/// When jumping to a page whose height is still unknown, load this many missing
+/// pages per frame until the target row can be laid out and scrolled to.
+const WEBTOON_JUMP_LOAD_BATCH: usize = 8;
+/// Webtoon page translation is prefetched only this far around the viewport, so a
+/// handful of translated pages stays in cache while scrolling. `AHEAD` covers a
+/// tall webtoon page so the next page can translate while the current one is read.
+#[cfg(windows)]
+const WEBTOON_TRANSLATE_AHEAD: f32 = 3600.0;
+#[cfg(windows)]
+const WEBTOON_TRANSLATE_BEHIND: f32 = 600.0;
+/// Nearest webtoon pages considered for translation at once (must fit the cache).
+#[cfg(windows)]
+const WEBTOON_TRANSLATE_NEAR_PAGES: usize = 6;
+/// Maximum number of queued webtoon translation jobs.
+#[cfg(windows)]
+const WEBTOON_TRANSLATE_MAX_PENDING: usize = 2;
 
 /// Result of an online chapter-list fetch: optional updated manga metadata (author,
 /// description, thumbnail) for APK/KeiSource extensions plus the chapter list.
@@ -1223,11 +1288,54 @@ struct ReaderApp {
     online_loading_chapters: Option<usize>,
     loading_pages: Option<(usize, usize)>,
     page_loading: bool,
+    page_picker_open: bool,
+    page_picker_page: usize,
+    page_picker_input: String,
     browse_extensions_open: bool,
     logo_texture: Option<egui::TextureHandle>,
     settings: AppSettings,
     key_capture: Option<(BindAction, usize)>,
     captcha: crate::captcha::CaptchaUi,
+    /// Lazy translation worker for downloaded chapters (Windows only).
+    #[cfg(windows)]
+    translation: crate::translation::TranslationService,
+    #[cfg(windows)]
+    translation_enabled: bool,
+    #[cfg(windows)]
+    translation_next_id: u64,
+    #[cfg(windows)]
+    translation_pending: HashMap<u64, crate::translation::TranslationKey>,
+    #[cfg(windows)]
+    translation_pending_keys: HashSet<crate::translation::TranslationKey>,
+    /// Job ids that belong to chapter-list batch translation.
+    #[cfg(windows)]
+    batch_pending: HashSet<u64>,
+    /// Cancellation flags for in-flight translation jobs.
+    #[cfg(windows)]
+    translation_cancel: HashMap<u64, Arc<AtomicBool>>,
+    /// Pending "delete saved translations" confirmation: (chapter CBZ path, title).
+    #[cfg(windows)]
+    translation_delete_confirm: Option<(PathBuf, String)>,
+    /// True after the first batch page finished, so the second worker pipeline
+    /// is only initialized after initial page latency has been preserved.
+    #[cfg(windows)]
+    translation_batch_warm: bool,
+    #[cfg(windows)]
+    translation_cache: HashMap<crate::translation::TranslationKey, TranslatedPageUi>,
+    #[cfg(windows)]
+    translation_order: VecDeque<crate::translation::TranslationKey>,
+    #[cfg(windows)]
+    translation_errors: HashMap<crate::translation::TranslationKey, String>,
+    #[cfg(windows)]
+    translation_shown: Option<crate::translation::TranslationKey>,
+    /// Webtoon pages near the viewport whose translations should stay cached.
+    #[cfg(windows)]
+    webtoon_translation_pages: Vec<usize>,
+    /// Per-chapter progress (keyed by chapter CBZ path + source/target language).
+    #[cfg(windows)]
+    translation_chapters: HashMap<(PathBuf, String, String), ChapterTranslationUi>,
+    /// Pending page jump in Webtoon mode (0-based page index).
+    webtoon_scroll_to: Option<usize>,
 }
 
 impl ReaderApp {
@@ -1395,11 +1503,45 @@ impl ReaderApp {
             online_loading_chapters: None,
             loading_pages: None,
             page_loading: false,
+            page_picker_open: false,
+            page_picker_page: 0,
+            page_picker_input: String::new(),
             browse_extensions_open: false,
             logo_texture: None,
             settings: settings_loaded,
             key_capture: None,
             captcha: crate::captcha::start(cc.egui_ctx.clone()),
+            #[cfg(windows)]
+            translation: crate::translation::TranslationService::new(cc.egui_ctx.clone()),
+            #[cfg(windows)]
+            translation_enabled: false,
+            #[cfg(windows)]
+            translation_next_id: 1,
+            #[cfg(windows)]
+            translation_pending: HashMap::new(),
+            #[cfg(windows)]
+            translation_pending_keys: HashSet::new(),
+            #[cfg(windows)]
+            batch_pending: HashSet::new(),
+            #[cfg(windows)]
+            translation_cancel: HashMap::new(),
+            #[cfg(windows)]
+            translation_delete_confirm: None,
+            #[cfg(windows)]
+            translation_batch_warm: false,
+            #[cfg(windows)]
+            translation_cache: HashMap::new(),
+            #[cfg(windows)]
+            translation_order: VecDeque::new(),
+            #[cfg(windows)]
+            translation_errors: HashMap::new(),
+            #[cfg(windows)]
+            translation_shown: None,
+            #[cfg(windows)]
+            webtoon_translation_pages: Vec::new(),
+            #[cfg(windows)]
+            translation_chapters: HashMap::new(),
+            webtoon_scroll_to: None,
         };
         if !app.folder.unavailable { app.rescan_downloads(); }
         app.reload_library();
@@ -1416,7 +1558,946 @@ impl ReaderApp {
                 _ => {}
             }
         }
+        #[cfg(windows)]
+        if let Ok(spec) = std::env::var("MIHON_RS_TEST_DETAIL_DOWNLOADED") {
+            let (manga, chapter) = if let Some((m, c)) = spec.split_once('|') {
+                (m.to_string(), c.to_string())
+            } else if spec.is_empty() {
+                let mut keys: Vec<(String, String)> = app.downloaded.keys().cloned().collect();
+                keys.sort();
+                keys.into_iter().next().unwrap_or_default()
+            } else {
+                (spec.clone(), String::new())
+            };
+            if !manga.is_empty() {
+                let chapter = if chapter.is_empty() {
+                    app.downloaded
+                        .keys()
+                        .filter(|(m, _)| m == &manga)
+                        .map(|(_, c)| c.clone())
+                        .min_by(|a, b| local::natural_cmp(a, b))
+                        .unwrap_or_default()
+                } else {
+                    chapter
+                };
+                if !chapter.is_empty() {
+                    if let Some((manga_idx, chapter_idx)) =
+                        app.downloaded_detail_entry(&manga, &chapter)
+                    {
+                        app.selected_manga = Some(manga_idx);
+                        app.selected_chapter = None;
+                        app.reader_open = false;
+                        app.tab = Tab::Library;
+                        if std::env::var_os("MIHON_RS_TEST_BATCH_TRANSLATE").is_some() {
+                            app.toggle_chapter_batch_translation(
+                                &cc.egui_ctx,
+                                manga_idx,
+                                chapter_idx,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        #[cfg(windows)]
+        if let Ok(spec) = std::env::var("MIHON_RS_TEST_OPEN_DOWNLOADED") {
+            let (manga, chapter) = if let Some((m, c)) = spec.split_once('|') {
+                (m.to_string(), c.to_string())
+            } else if spec.is_empty() {
+                let mut keys: Vec<(String, String)> = app.downloaded.keys().cloned().collect();
+                keys.sort();
+                keys.into_iter().next().unwrap_or_default()
+            } else {
+                (spec.clone(), String::new())
+            };
+            if !manga.is_empty() {
+                let chapter = if chapter.is_empty() {
+                    app.downloaded
+                        .keys()
+                        .filter(|(m, _)| m == &manga)
+                        .map(|(_, c)| c.clone())
+                        .min_by(|a, b| local::natural_cmp(a, b))
+                        .unwrap_or_default()
+                } else {
+                    chapter
+                };
+                if !chapter.is_empty() {
+                    app.open_downloaded_chapter(&cc.egui_ctx, &manga, &chapter);
+                    if std::env::var_os("MIHON_RS_TEST_TRANSLATE").is_some() {
+                        app.toggle_translation(&cc.egui_ctx);
+                    }
+                    if let Ok(page) = std::env::var("MIHON_RS_TEST_JUMP_PAGE") {
+                        if let Ok(page) = page.parse::<usize>() {
+                            if page >= 1 {
+                                app.jump_to_page(&cc.egui_ctx, page - 1);
+                            }
+                        }
+                    }
+                    if std::env::var_os("MIHON_RS_TEST_PAGE_PICKER").is_some() {
+                        let total = app.chapter().map_or(0, |chapter| chapter.pages.len());
+                        if total > 0 {
+                            let current = app.reader_current_page_index().min(total - 1);
+                            app.page_picker_open = true;
+                            app.page_picker_page = current;
+                            app.page_picker_input = (current + 1).to_string();
+                        }
+                    }
+                }
+            }
+        }
         app
+    }
+
+    #[cfg(windows)]
+    fn reader_page_index(&self) -> usize {
+        if self.reading_mode == ReadingMode::Webtoon {
+            self.webtoon_focus
+        } else {
+            self.page
+        }
+    }
+
+    #[cfg(windows)]
+    fn downloaded_page_at_current(&self) -> Option<(PathBuf, String)> {
+        let chapter = self.chapter()?;
+        if !chapter.path.starts_with(&self.download_root) {
+            return None;
+        }
+        match chapter.pages.get(self.reader_page_index())? {
+            PageRef::Local(page_name) => Some((chapter.path.clone(), page_name.clone())),
+            PageRef::Remote(_) => None,
+        }
+    }
+
+    #[cfg(windows)]
+    fn translation_key_for_page(&self, chapter_path: &Path, page_name: &str) -> crate::translation::TranslationKey {
+        crate::translation::TranslationKey {
+            chapter_path: chapter_path.to_path_buf(),
+            page_name: page_name.to_string(),
+            source: self.settings.translation_source.clone(),
+            target: self.settings.translation_target.clone(),
+        }
+    }
+
+    #[cfg(windows)]
+    fn translation_key_for_chapter_page(
+        &self,
+        chapter_idx: usize,
+        page: usize,
+    ) -> Option<crate::translation::TranslationKey> {
+        let chapter = self.chapter_at(chapter_idx)?;
+        if !chapter.path.starts_with(&self.download_root) {
+            return None;
+        }
+        match chapter.pages.get(page)? {
+            PageRef::Local(page_name) => Some(self.translation_key_for_page(&chapter.path, page_name)),
+            PageRef::Remote(_) => None,
+        }
+    }
+
+    #[cfg(windows)]
+    fn current_translation_key(&self) -> Option<crate::translation::TranslationKey> {
+        let (path, page) = self.downloaded_page_at_current()?;
+        Some(self.translation_key_for_page(&path, &page))
+    }
+
+    #[cfg(windows)]
+    fn request_webtoon_page_translation(&mut self, ctx: &egui::Context, page: usize) {
+        if !self.translation_enabled || self.reading_mode != ReadingMode::Webtoon {
+            return;
+        }
+        let Some(chapter_idx) = self.selected_chapter else {
+            return;
+        };
+        let Some(key) = self.translation_key_for_chapter_page(chapter_idx, page) else {
+            return;
+        };
+        if self.translation_pending_keys.contains(&key)
+            || self.translation_cache.contains_key(&key)
+            || self.translation_errors.contains_key(&key)
+        {
+            return;
+        }
+        self.request_translation(ctx, key);
+    }
+
+    #[cfg(windows)]
+    fn evict_translation_cache(&mut self) {
+        while self.translation_cache.len() > TRANSLATION_CACHE_LIMIT {
+            let victim = if self.reading_mode == ReadingMode::Webtoon {
+                let focus = self.webtoon_focus;
+                let keep = &self.webtoon_translation_pages;
+                let chapter = self.chapter();
+                self.translation_cache
+                    .keys()
+                    .max_by_key(|key| {
+                        let page = chapter.and_then(|chapter| {
+                            if chapter.path == key.chapter_path {
+                                chapter.pages.iter().position(|page_ref| {
+                                    matches!(page_ref, PageRef::Local(name) if name == &key.page_name)
+                                })
+                            } else {
+                                None
+                            }
+                        });
+                        match page {
+                            // Pages in the current viewport window stay cached; evict
+                            // old-chapter pages first, then the farthest current page.
+                            Some(page) if keep.contains(&page) => (0u8, page.abs_diff(focus)),
+                            Some(page) => (1u8, page.abs_diff(focus)),
+                            None => (2u8, 0),
+                        }
+                    })
+                    .cloned()
+            } else {
+                self.translation_order
+                    .iter()
+                    .find(|key| {
+                        self.translation_shown.as_ref() != Some(*key)
+                            && self.translation_cache.contains_key(*key)
+                    })
+                    .cloned()
+                    .or_else(|| {
+                        self.translation_cache
+                            .keys()
+                            .find(|key| self.translation_shown.as_ref() != Some(*key))
+                            .cloned()
+                    })
+            };
+            let Some(victim) = victim else {
+                break;
+            };
+            self.translation_cache.remove(&victim);
+            self.translation_order.retain(|key| key != &victim);
+        }
+    }
+
+    #[cfg(windows)]
+    fn page_ui_key(&self) -> Option<(usize, usize, usize)> {
+        Some((self.selected_manga?, self.selected_chapter?, self.page))
+    }
+
+    #[cfg(windows)]
+    fn submit_translation_job(
+        &mut self,
+        ctx: &egui::Context,
+        key: crate::translation::TranslationKey,
+    ) -> Option<u64> {
+        if self.translation_pending_keys.contains(&key) {
+            return None;
+        }
+        let id = self.translation_next_id;
+        self.translation_next_id = self.translation_next_id.saturating_add(1);
+        self.translation_pending_keys.insert(key.clone());
+        self.translation_pending.insert(id, key.clone());
+        let Some(cancel) = self.translation.submit(id, key.clone()) else {
+            self.translation_pending.remove(&id);
+            self.translation_pending_keys.remove(&key);
+            return None;
+        };
+        self.translation_cancel.insert(id, cancel);
+        ctx.request_repaint();
+        Some(id)
+    }
+
+    #[cfg(windows)]
+    fn request_translation(&mut self, ctx: &egui::Context, key: crate::translation::TranslationKey) {
+        if self.translation_pending_keys.contains(&key) || self.translation_cache.contains_key(&key) {
+            return;
+        }
+        self.translation_errors.remove(&key);
+        if self.submit_translation_job(ctx, key.clone()).is_none() {
+            self.translation_errors.insert(
+                key,
+                crate::trf!("Çeviri başlatılamadı.", "Could not start translation.").to_string(),
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    fn poll_translations(&mut self, ctx: &egui::Context) {
+        while let Some(response) = self.translation.try_recv() {
+            self.translation_cancel.remove(&response.id);
+            let tracked = self.translation_pending.remove(&response.id).is_some();
+            let batch_job = self.batch_pending.remove(&response.id);
+            if !tracked {
+                // Cancelled jobs must not touch a newer job's state for the same page.
+                continue;
+            }
+            self.translation_pending_keys.remove(&response.key);
+            if batch_job {
+                self.translation_batch_warm = true;
+            }
+            let reader_active = self.translation_enabled && self.reader_open;
+            match response.result {
+                Ok(Some(page)) => {
+                    // Successful pages are already persisted by the worker; keep
+                    // chapter progress up to date even while the reader is closed.
+                    self.note_translation_success(&response.key);
+                    if !reader_active {
+                        ctx.request_repaint();
+                        continue;
+                    }
+                    if let Ok(save_path) = std::env::var("MIHON_RS_TEST_TRANSLATE_SAVE") {
+                        let _ = page.image.save(&save_path);
+                    }
+                    let size = [page.image.width() as usize, page.image.height() as usize];
+                    let color = egui::ColorImage::from_rgb(size, page.image.as_raw());
+                    let texture = ctx.load_texture(
+                        format!("translated-{}-{}-{}", response.id, size[0], size[1]),
+                        color,
+                        egui::TextureOptions::LINEAR,
+                    );
+                    self.translation_errors.remove(&response.key);
+                    self.translation_cache.insert(
+                        response.key.clone(),
+                        TranslatedPageUi { texture, size },
+                    );
+                    self.translation_order.push_back(response.key.clone());
+                    self.evict_translation_cache();
+                    if self.reading_mode != ReadingMode::Webtoon
+                        && self.current_translation_key().as_ref() == Some(&response.key)
+                    {
+                        if let Some(cached) = self.translation_cache.get(&response.key) {
+                            self.current = Some(CurrentPage {
+                                texture: cached.texture.clone(),
+                                size: cached.size,
+                            });
+                            self.current_key = self.page_ui_key();
+                            self.page_loading = false;
+                            self.page_error = None;
+                            self.translation_shown = Some(response.key);
+                        }
+                    }
+                }
+                Ok(None) => {
+                    // Cancelled before the page was saved; nothing to update.
+                    ctx.request_repaint();
+                    continue;
+                }
+                Err(error) => {
+                    self.note_translation_failure(&response.key, &error, batch_job);
+                    let affects_reader = !batch_job
+                        || self.current_translation_key().as_ref() == Some(&response.key);
+                    if reader_active && affects_reader {
+                        self.translation_errors.insert(response.key, error);
+                    }
+                }
+            }
+            ctx.request_repaint();
+        }
+    }
+
+    #[cfg(windows)]
+    fn disable_reader_translation(&mut self, ctx: &egui::Context) {
+        self.translation_enabled = false;
+        let was_shown = self.translation_shown.take().is_some();
+        if self.reading_mode != ReadingMode::Webtoon && was_shown {
+            self.current = None;
+            self.current_key = None;
+            self.page_loading = false;
+            self.load_page(ctx);
+        }
+        // Webtoon pages already have their original textures (or are re-fetched
+        // lazily when scrolled into view), so disabling is instant there.
+        ctx.request_repaint();
+    }
+
+    #[cfg(windows)]
+    fn toggle_translation(&mut self, ctx: &egui::Context) {
+        if self.translation_enabled {
+            self.disable_reader_translation(ctx);
+            return;
+        }
+        let Some(key) = self.current_translation_key() else {
+            return;
+        };
+        self.translation_enabled = true;
+        self.translation_errors.clear();
+        if self.reading_mode == ReadingMode::Webtoon {
+            self.translation_shown = None;
+            self.request_translation(ctx, key);
+            ctx.request_repaint();
+            return;
+        }
+        if let Some(cached) = self.translation_cache.get(&key).cloned() {
+            self.current = Some(CurrentPage {
+                texture: cached.texture,
+                size: cached.size,
+            });
+            self.current_key = self.page_ui_key();
+            self.page_loading = false;
+            self.page_error = None;
+            self.translation_shown = Some(key);
+            ctx.request_repaint();
+            return;
+        }
+        // Keep/show the original page while the translation worker runs.
+        let ui_key = self.page_ui_key();
+        if self.current_key != ui_key || (self.current.is_none() && !self.page_loading) {
+            self.current_key = None;
+            self.load_page(ctx);
+        }
+        self.request_translation(ctx, key);
+        ctx.request_repaint();
+    }
+
+    #[cfg(windows)]
+    fn cancel_translation_job(&mut self, id: u64) {
+        if let Some(cancel) = self.translation_cancel.remove(&id) {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        if let Some(key) = self.translation_pending.remove(&id) {
+            self.translation_pending_keys.remove(&key);
+        }
+        self.batch_pending.remove(&id);
+    }
+
+    #[cfg(windows)]
+    fn cancel_chapter_jobs(&mut self, chapter_path: &Path) {
+        let ids: Vec<u64> = self
+            .translation_pending
+            .iter()
+            .filter(|(_, key)| key.chapter_path == chapter_path)
+            .map(|(&id, _)| id)
+            .collect();
+        for id in ids {
+            self.cancel_translation_job(id);
+        }
+        for ((path, _, _), state) in self.translation_chapters.iter_mut() {
+            if path == chapter_path {
+                state.active = false;
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    fn current_chapter_path(&self) -> Option<PathBuf> {
+        let chapter = self.chapter()?;
+        (chapter.path.starts_with(&self.download_root) && chapter.path.is_file())
+            .then(|| chapter.path.clone())
+    }
+
+    #[cfg(windows)]
+    fn cancel_reader_translation(&mut self, ctx: &egui::Context) {
+        let Some(path) = self.current_chapter_path() else {
+            return;
+        };
+        self.cancel_chapter_jobs(&path);
+        if self.translation_enabled {
+            self.disable_reader_translation(ctx);
+        }
+        ctx.request_repaint();
+    }
+
+    #[cfg(windows)]
+    fn request_translation_delete(&mut self, chapter_path: PathBuf) {
+        let manga = self
+            .selected_manga
+            .and_then(|idx| self.mangas.get(idx))
+            .map(|manga| manga.name.clone())
+            .unwrap_or_default();
+        let chapter = self
+            .chapter()
+            .map(|chapter| chapter.name.clone())
+            .unwrap_or_default();
+        let title = match (manga.is_empty(), chapter.is_empty()) {
+            (false, false) => format!("{manga} — {chapter}"),
+            (false, true) => manga,
+            (true, false) => chapter,
+            (true, true) => chapter_path
+                .file_stem()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        };
+        self.translation_delete_confirm = Some((chapter_path, title));
+    }
+
+    #[cfg(windows)]
+    fn translation_busy(&self) -> bool {
+        !self.translation_pending.is_empty()
+            || !self.batch_pending.is_empty()
+            || self.translation_chapters.values().any(|state| state.active)
+    }
+
+    #[cfg(windows)]
+    fn cancel_stale_translation_jobs(&mut self) {
+        let source = self.settings.translation_source.clone();
+        let target = self.settings.translation_target.clone();
+        let stale: Vec<u64> = self
+            .translation_pending
+            .iter()
+            .filter(|(_, key)| key.source != source || key.target != target)
+            .map(|(&id, _)| id)
+            .collect();
+        for id in stale {
+            self.cancel_translation_job(id);
+        }
+        for ((_, state_source, state_target), state) in self.translation_chapters.iter_mut() {
+            if state_source != &source || state_target != &target {
+                state.active = false;
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    fn clear_chapter_translation_state(&mut self, chapter_path: &Path) {
+        self.translation_chapters
+            .retain(|(path, _, _), _| path != chapter_path);
+        self.translation_cache
+            .retain(|key, _| key.chapter_path != chapter_path);
+        self.translation_order
+            .retain(|key| key.chapter_path != chapter_path);
+        self.translation_errors
+            .retain(|key, _| key.chapter_path != chapter_path);
+    }
+
+    /// Drops in-memory progress and disk cache for a chapter whose downloads are removed.
+    #[cfg(windows)]
+    fn forget_chapter_translations(&mut self, chapter_path: &Path) {
+        self.cancel_chapter_jobs(chapter_path);
+        let _ = crate::translation::remove_chapter_cache(chapter_path);
+        self.clear_chapter_translation_state(chapter_path);
+        if self
+            .translation_shown
+            .as_ref()
+            .is_some_and(|key| key.chapter_path == chapter_path)
+        {
+            self.translation_shown = None;
+        }
+    }
+
+    #[cfg(windows)]
+    fn delete_chapter_translations(&mut self, ctx: &egui::Context, chapter_path: &Path) {
+        let reader_showing_chapter = self
+            .chapter()
+            .is_some_and(|chapter| chapter.path == chapter_path);
+        if reader_showing_chapter {
+            // Keep `translation_shown` intact until the viewer reloads the original page.
+            if self.translation_enabled {
+                self.disable_reader_translation(ctx);
+            }
+            self.translation_shown = None;
+            self.webtoon_translation_pages.clear();
+        }
+        self.forget_chapter_translations(chapter_path);
+        if chapter_path.is_file() {
+            self.ensure_chapter_translation_status(chapter_path);
+        }
+        ctx.request_repaint();
+    }
+
+    #[cfg(windows)]
+    fn reset_translation_for_root_change(&mut self, ctx: &egui::Context) {
+        if self.reader_open && self.translation_enabled {
+            self.disable_reader_translation(ctx);
+        }
+        let ids: Vec<u64> = self.translation_pending.keys().copied().collect();
+        for id in ids {
+            self.cancel_translation_job(id);
+        }
+        self.translation_cancel.clear();
+        self.translation_pending.clear();
+        self.translation_pending_keys.clear();
+        self.batch_pending.clear();
+        self.translation_chapters.clear();
+        self.translation_cache.clear();
+        self.translation_order.clear();
+        self.translation_errors.clear();
+        self.translation_delete_confirm = None;
+        self.translation_batch_warm = false;
+        self.translation_enabled = false;
+        self.translation_shown = None;
+        self.webtoon_translation_pages.clear();
+        ctx.request_repaint();
+    }
+
+    #[cfg(windows)]
+    fn chapter_translation_key_for_path(&self, chapter_path: &Path) -> (PathBuf, String, String) {
+        (
+            chapter_path.to_path_buf(),
+            self.settings.translation_source.clone(),
+            self.settings.translation_target.clone(),
+        )
+    }
+
+    /// CBZ path of a downloaded chapter, whether it comes from an online source
+    /// (the `downloaded` map) or from the offline "İndirilenler" listing.
+    #[cfg(windows)]
+    fn chapter_archive_path(&self, manga: &MangaUi, chapter: &ChapterUi) -> Option<PathBuf> {
+        if chapter.path.starts_with(&self.download_root) && chapter.path.is_file() {
+            return Some(chapter.path.clone());
+        }
+        self.downloaded
+            .get(&(manga.name.clone(), chapter.name.clone()))
+            .filter(|path| path.starts_with(&self.download_root) && path.is_file())
+            .cloned()
+    }
+
+    #[cfg(windows)]
+    fn chapter_archive_path_by_index(&self, manga_idx: usize, chapter_idx: usize) -> Option<PathBuf> {
+        let manga = self.mangas.get(manga_idx)?;
+        let chapter = manga.chapters.as_ref()?.get(chapter_idx)?;
+        self.chapter_archive_path(manga, chapter)
+    }
+
+    #[cfg(windows)]
+    fn ensure_chapter_translation_status(&mut self, chapter_path: &Path) {
+        let key = self.chapter_translation_key_for_path(chapter_path);
+        if self.translation_chapters.contains_key(&key) {
+            return;
+        }
+        let pages = local::list_pages(chapter_path).unwrap_or_default();
+        let mut translated = HashSet::new();
+        if !pages.is_empty() {
+            if let Some(dir) =
+                crate::translation::chapter_translation_dir(chapter_path, &key.1, &key.2)
+            {
+                if let Ok(entries) = std::fs::read_dir(&dir) {
+                    let existing: HashSet<String> = entries
+                        .filter_map(|entry| entry.ok())
+                        .filter(|entry| {
+                            entry.file_type().map(|kind| kind.is_file()).unwrap_or(false)
+                        })
+                        .filter_map(|entry| entry.file_name().into_string().ok())
+                        .collect();
+                    for page in &pages {
+                        if existing.contains(&crate::translation::page_cache_filename(page)) {
+                            translated.insert(page.clone());
+                        }
+                    }
+                }
+            }
+        }
+        self.translation_chapters.insert(
+            key,
+            ChapterTranslationUi {
+                pages,
+                translated,
+                failed: HashMap::new(),
+                active: false,
+            },
+        );
+    }
+
+    #[cfg(windows)]
+    fn ensure_manga_chapter_translations(&mut self, manga_idx: usize) {
+        let paths: Vec<PathBuf> = {
+            let Some(manga) = self.mangas.get(manga_idx) else {
+                return;
+            };
+            let Some(chapters) = manga.chapters.as_ref() else {
+                return;
+            };
+            let source = &self.settings.translation_source;
+            let target = &self.settings.translation_target;
+            let mut seen = HashSet::new();
+            let mut missing = Vec::new();
+            for chapter in chapters {
+                let Some(path) = self.chapter_archive_path(manga, chapter) else {
+                    continue;
+                };
+                if !seen.insert(path.clone()) {
+                    continue;
+                }
+                let key = (path.clone(), source.clone(), target.clone());
+                if !self.translation_chapters.contains_key(&key) {
+                    missing.push(path);
+                }
+            }
+            missing
+        };
+        for path in paths {
+            self.ensure_chapter_translation_status(&path);
+        }
+    }
+
+    #[cfg(windows)]
+    fn chapter_translation_info(&self, state: &ChapterTranslationUi) -> Option<ChapterTranslationInfo> {
+        if state.pages.is_empty() {
+            return None;
+        }
+        Some(ChapterTranslationInfo {
+            translated: state.translated.len().min(state.pages.len()),
+            total: state.pages.len(),
+            failed: state.failed.len(),
+            active: state.active,
+        })
+    }
+
+    #[cfg(windows)]
+    fn chapter_translation_info_for(
+        &self,
+        manga: &MangaUi,
+        chapter: &ChapterUi,
+    ) -> Option<ChapterTranslationInfo> {
+        let path = self.chapter_archive_path(manga, chapter)?;
+        let key = self.chapter_translation_key_for_path(&path);
+        let state = self.translation_chapters.get(&key)?;
+        self.chapter_translation_info(state)
+    }
+
+    #[cfg(windows)]
+    fn current_chapter_translation_info(&self) -> Option<ChapterTranslationInfo> {
+        let chapter = self.chapter()?;
+        if !chapter.path.starts_with(&self.download_root) {
+            return None;
+        }
+        let key = self.chapter_translation_key_for_path(&chapter.path);
+        let state = self.translation_chapters.get(&key)?;
+        self.chapter_translation_info(state)
+    }
+
+    #[cfg(windows)]
+    fn reader_translation_ui_state(&self) -> ReaderTranslationUiState {
+        let available = self.current_translation_key().is_some();
+        let info = self.current_chapter_translation_info();
+        let chapter_path = self.current_chapter_path();
+        let running = chapter_path.as_ref().is_some_and(|path| {
+            self.translation_pending
+                .values()
+                .any(|key| &key.chapter_path == path)
+                || self
+                    .translation_chapters
+                    .iter()
+                    .any(|((chapter_path, _, _), state)| chapter_path == path && state.active)
+        });
+        ReaderTranslationUiState {
+            available,
+            enabled: self.translation_enabled,
+            info,
+            running,
+            can_delete: info.is_some_and(|info| info.translated > 0),
+        }
+    }
+
+    #[cfg(windows)]
+    fn apply_reader_translation_clicks(
+        &mut self,
+        ctx: &egui::Context,
+        clicks: ReaderTranslationUiClicks,
+    ) {
+        if clicks.toggle {
+            self.toggle_translation(ctx);
+        }
+        if clicks.cancel {
+            self.cancel_reader_translation(ctx);
+        }
+        if clicks.delete {
+            if let Some(path) = self.current_chapter_path() {
+                self.request_translation_delete(path);
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    fn note_translation_success(&mut self, key: &crate::translation::TranslationKey) {
+        let state_key = (
+            key.chapter_path.clone(),
+            key.source.clone(),
+            key.target.clone(),
+        );
+        let Some(state) = self.translation_chapters.get_mut(&state_key) else {
+            return;
+        };
+        if state.pages.iter().any(|page| page == &key.page_name) {
+            state.translated.insert(key.page_name.clone());
+            state.failed.remove(&key.page_name);
+        }
+    }
+
+    #[cfg(windows)]
+    fn note_translation_failure(
+        &mut self,
+        key: &crate::translation::TranslationKey,
+        error: &str,
+        batch_job: bool,
+    ) {
+        let state_key = (
+            key.chapter_path.clone(),
+            key.source.clone(),
+            key.target.clone(),
+        );
+        let Some(state) = self.translation_chapters.get_mut(&state_key) else {
+            return;
+        };
+        if state.pages.iter().any(|page| page == &key.page_name)
+            && !state.translated.contains(&key.page_name)
+            && (batch_job || state.active)
+        {
+            state
+                .failed
+                .insert(key.page_name.clone(), error.to_string());
+        }
+    }
+
+    #[cfg(windows)]
+    fn toggle_chapter_batch_translation(
+        &mut self,
+        ctx: &egui::Context,
+        manga_idx: usize,
+        chapter_idx: usize,
+    ) {
+        let Some(path) = self.chapter_archive_path_by_index(manga_idx, chapter_idx) else {
+            return;
+        };
+        self.ensure_chapter_translation_status(&path);
+        let key = self.chapter_translation_key_for_path(&path);
+        let cancel_running = {
+            let Some(state) = self.translation_chapters.get_mut(&key) else {
+                return;
+            };
+            if state.pages.is_empty() {
+                return;
+            }
+            if state.active {
+                state.active = false;
+                true
+            } else if state.translated.len() < state.pages.len() || !state.failed.is_empty() {
+                state.failed.clear();
+                state.active = true;
+                false
+            } else {
+                return;
+            }
+        };
+        if cancel_running {
+            self.cancel_chapter_jobs(&path);
+        } else {
+            self.schedule_batch_translation(ctx);
+        }
+        ctx.request_repaint();
+    }
+
+    /// Keeps up to two batch pages in the shared two-worker translation pool.
+    /// Interactive reader translations take priority whenever the reader is in translated mode.
+    #[cfg(windows)]
+    fn schedule_batch_translation(&mut self, ctx: &egui::Context) {
+        if self.reader_open && self.translation_enabled {
+            return;
+        }
+        let source = self.settings.translation_source.clone();
+        let target = self.settings.translation_target.clone();
+        let max_in_flight = if self.translation_batch_warm {
+            TRANSLATION_BATCH_MAX_IN_FLIGHT
+        } else {
+            1
+        };
+        while self.batch_pending.len() < max_in_flight {
+            let next = self.translation_chapters.iter().find_map(
+                |((path, state_source, state_target), state)| {
+                    if !state.active
+                        || state_source != &source
+                        || state_target != &target
+                        || !path.is_file()
+                    {
+                        return None;
+                    }
+                    state.pages.iter().find_map(|page| {
+                        if state.translated.contains(page) || state.failed.contains_key(page) {
+                            return None;
+                        }
+                        let key = crate::translation::TranslationKey {
+                            chapter_path: path.clone(),
+                            page_name: page.clone(),
+                            source: source.clone(),
+                            target: target.clone(),
+                        };
+                        (!self.translation_pending_keys.contains(&key)).then_some(key)
+                    })
+                },
+            );
+            let Some(key) = next else {
+                break;
+            };
+            let state_key = (
+                key.chapter_path.clone(),
+                key.source.clone(),
+                key.target.clone(),
+            );
+            let Some(id) = self.submit_translation_job(ctx, key.clone()) else {
+                if let Some(state) = self.translation_chapters.get_mut(&state_key) {
+                    state.failed.insert(
+                        key.page_name.clone(),
+                        crate::trf!("Çeviri başlatılamadı.", "Could not start translation.")
+                            .to_string(),
+                    );
+                }
+                break;
+            };
+            self.batch_pending.insert(id);
+        }
+        // Deactivate chapters that finished or whose source file vanished and
+        // have no pages left in flight.
+        for ((path, state_source, state_target), state) in
+            self.translation_chapters.iter_mut()
+        {
+            if !state.active || state_source != &source || state_target != &target {
+                continue;
+            }
+            let has_pending = state.pages.iter().any(|page| {
+                let key = crate::translation::TranslationKey {
+                    chapter_path: path.clone(),
+                    page_name: page.clone(),
+                    source: source.clone(),
+                    target: target.clone(),
+                };
+                self.translation_pending_keys.contains(&key)
+            });
+            let has_work = path.is_file()
+                && state.pages.iter().any(|page| {
+                    !state.translated.contains(page) && !state.failed.contains_key(page)
+                });
+            if !has_pending && !has_work {
+                state.active = false;
+            }
+        }
+    }
+
+    /// Translates the next couple of paged-reader pages ahead of time once the
+    /// visible page is ready, so turning pages does not wait for the worker.
+    #[cfg(windows)]
+    fn prefetch_paged_translations(&mut self, ctx: &egui::Context) {
+        if !self.reader_open
+            || !self.translation_enabled
+            || self.reading_mode == ReadingMode::Webtoon
+        {
+            return;
+        }
+        let Some(chapter_idx) = self.selected_chapter else {
+            return;
+        };
+        let total = self.chapter().map_or(0, |chapter| chapter.pages.len());
+        let page = self.page;
+        if page >= total {
+            return;
+        }
+        let Some(current_key) = self.translation_key_for_chapter_page(chapter_idx, page) else {
+            return;
+        };
+        if self.translation_pending_keys.contains(&current_key)
+            || self.translation_errors.contains_key(&current_key)
+            || !self.translation_cache.contains_key(&current_key)
+        {
+            return;
+        }
+        let queue_limit = PAGED_TRANSLATION_PREFETCH + 1;
+        for offset in 1..=PAGED_TRANSLATION_PREFETCH {
+            let next = page + offset;
+            if next >= total || self.translation_pending.len() >= queue_limit {
+                break;
+            }
+            let Some(key) = self.translation_key_for_chapter_page(chapter_idx, next) else {
+                continue;
+            };
+            if self.translation_pending_keys.contains(&key)
+                || self.translation_cache.contains_key(&key)
+                || self.translation_errors.contains_key(&key)
+            {
+                continue;
+            }
+            self.request_translation(ctx, key);
+        }
     }
 
     fn rebuild_online_sources(&mut self) {
@@ -3333,6 +4414,43 @@ impl ReaderApp {
             .clone()
             .filter(|_| !chapter.pages_loaded && error.is_none());
         let online_memo = chapter.online_memo.clone();
+        #[cfg(windows)]
+        let chapter_downloadable =
+            chapter.path.starts_with(&self.download_root) && !chapter.pages.is_empty();
+        #[cfg(windows)]
+        let chapter_translation_path = if chapter_downloadable {
+            Some(chapter.path.clone())
+        } else {
+            None
+        };
+        #[cfg(windows)]
+        let mut enable_translation = self.translation_enabled;
+        #[cfg(windows)]
+        if !chapter_downloadable {
+            enable_translation = false;
+        }
+        #[cfg(windows)]
+        {
+            self.translation_shown = None;
+            self.webtoon_translation_pages.clear();
+            self.translation_errors.clear();
+            if let Some(path) = chapter_translation_path {
+                self.ensure_chapter_translation_status(&path);
+                let key = self.chapter_translation_key_for_path(&path);
+                if self
+                    .translation_chapters
+                    .get(&key)
+                    .is_some_and(|state| !state.translated.is_empty())
+                {
+                    // Reopening a chapter that already has saved translations shows
+                    // the translated version immediately instead of reverting to raw pages.
+                    enable_translation = true;
+                }
+            }
+            self.translation_enabled = enable_translation;
+        }
+        self.page_picker_open = false;
+        self.webtoon_scroll_to = None;
         self.selected_chapter = Some(index);
         self.reader_open = true;
         self.webtoon_textures.clear();
@@ -3416,14 +4534,47 @@ impl ReaderApp {
             (chapter.path.clone(), page_ref)
         };
         let key = (manga_idx, chapter_idx, self.page);
+        #[cfg(windows)]
+        let translation_key = if self.translation_enabled {
+            match &page_ref {
+                PageRef::Local(page_name) if chapter_path.starts_with(&self.download_root) => {
+                    Some(self.translation_key_for_page(&chapter_path, page_name))
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        #[cfg(windows)]
+        if let Some(tkey) = &translation_key {
+            if let Some(cached) = self.translation_cache.get(tkey).cloned() {
+                self.current_key = Some(key);
+                self.current = Some(CurrentPage {
+                    texture: cached.texture,
+                    size: cached.size,
+                });
+                self.page_loading = false;
+                self.page_error = None;
+                self.translation_shown = Some(tkey.clone());
+                return;
+            }
+        }
         if self.current_key == Some(key) && (self.current.is_some() || self.page_loading) {
             return;
         }
         self.current_key = Some(key);
         self.current = None;
         self.page_error = None;
+        #[cfg(windows)]
+        {
+            self.translation_shown = None;
+        }
         match page_ref {
             PageRef::Local(page_name) => {
+                #[cfg(windows)]
+                if let Some(tkey) = translation_key {
+                    self.request_translation(ctx, tkey);
+                }
                 self.page_loading = true;
                 let tx = self.ext_tx.clone();
                 let ctx2 = ctx.clone();
@@ -3602,12 +4753,21 @@ impl ReaderApp {
             return;
         }
         self.reading_mode = mode;
+        self.page_picker_open = false;
+        self.webtoon_scroll_to = None;
         self.settings.reader_mode = match mode {
             ReadingMode::Ltr => settings::ReaderModeSetting::Ltr,
             ReadingMode::Rtl => settings::ReaderModeSetting::Rtl,
             ReadingMode::Webtoon => settings::ReaderModeSetting::Webtoon,
         };
         self.settings.save();
+        #[cfg(windows)]
+        {
+            // Translation stays enabled across reading modes; only the paged page state
+            // and the Webtoon keep-window are reset.
+            self.translation_shown = None;
+            self.webtoon_translation_pages.clear();
+        }
         self.webtoon_textures.clear();
         self.webtoon_sizes.clear();
         self.webtoon_pending.clear();
@@ -3662,6 +4822,14 @@ impl ReaderApp {
         if self.current_key != Some(key) {
             return;
         }
+        #[cfg(windows)]
+        if self.translation_enabled {
+            if let Some(tkey) = self.current_translation_key() {
+                if self.translation_cache.contains_key(&tkey) {
+                    return;
+                }
+            }
+        }
         match result {
             Ok(bitmap) => {
                 let (texture, size) = page_texture_from_bitmap(ctx, key, bitmap);
@@ -3669,6 +4837,27 @@ impl ReaderApp {
                 self.page_error = None;
             }
             Err(error) => self.page_error = Some(error),
+        }
+    }
+
+    fn reader_current_page_index(&self) -> usize {
+        if self.reading_mode == ReadingMode::Webtoon {
+            self.webtoon_focus
+        } else {
+            self.page
+        }
+    }
+
+    fn jump_to_page(&mut self, ctx: &egui::Context, page: usize) {
+        let total = self.chapter().map_or(0, |chapter| chapter.pages.len());
+        if total == 0 || page >= total {
+            return;
+        }
+        if self.reading_mode == ReadingMode::Webtoon {
+            self.webtoon_scroll_to = Some(page);
+            ctx.request_repaint();
+        } else {
+            self.show_page(ctx, page);
         }
     }
 
@@ -4246,6 +5435,319 @@ impl ReaderApp {
         }
     }
 
+    #[cfg(windows)]
+    fn translation_delete_dialog(&mut self, ctx: &egui::Context, pal: &Palette) {
+        let Some((path, title)) = self.translation_delete_confirm.clone() else {
+            return;
+        };
+        let mut close = false;
+        let mut confirmed = false;
+        egui::Area::new(egui::Id::new("translation_delete_backdrop"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(ctx.screen_rect().min)
+            .show(ctx, |ui| {
+                let (rect, response) =
+                    ui.allocate_exact_size(ctx.screen_rect().size(), egui::Sense::click());
+                ui.painter()
+                    .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(150));
+                if response.clicked() {
+                    close = true;
+                }
+            });
+        let card_w = 390.0_f32.min(ctx.screen_rect().width() - 32.0);
+        egui::Area::new(egui::Id::new("translation_delete_card"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                egui::Frame::none()
+                    .fill(pal.surface_high)
+                    .rounding(egui::Rounding::same(24.0))
+                    .stroke(egui::Stroke::new(1.0, pal.outline_variant))
+                    .shadow(egui::epaint::Shadow {
+                        offset: egui::vec2(0.0, 8.0),
+                        blur: 28.0,
+                        spread: 0.0,
+                        color: egui::Color32::from_black_alpha(140),
+                    })
+                    .inner_margin(egui::Margin::same(22.0))
+                    .show(ui, |ui| {
+                        ui.set_width(card_w - 44.0);
+                        ui.label(
+                            egui::RichText::new(crate::trf!("Çeviriyi sil", "Delete translation"))
+                                .font(ui_theme::font_bold(19.0))
+                                .color(pal.on_surface),
+                        );
+                        ui.add_space(8.0);
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(crate::trf!(
+                                    "\"{}\" için kaydedilmiş tüm çeviriler silinsin mi? Bu işlem geri alınamaz.",
+                                    "Delete all saved translations for \"{}\"? This cannot be undone.",
+                                    title
+                                ))
+                                .font(ui_theme::font_regular(13.5))
+                                .color(pal.on_surface_variant),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(18.0);
+                        ui.horizontal(|ui| {
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui_theme::m3_button(
+                                        ui,
+                                        pal,
+                                        ButtonKind::Error,
+                                        &crate::trf!("Sil", "Delete"),
+                                        Some(Icon::Trash),
+                                        true,
+                                    )
+                                    .clicked()
+                                    {
+                                        confirmed = true;
+                                    }
+                                    ui.add_space(6.0);
+                                    if ui_theme::m3_button(
+                                        ui,
+                                        pal,
+                                        ButtonKind::Tonal,
+                                        &crate::trf!("Vazgeç", "Cancel"),
+                                        None,
+                                        true,
+                                    )
+                                    .clicked()
+                                    {
+                                        close = true;
+                                    }
+                                },
+                            );
+                        });
+                    });
+            });
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            close = true;
+        }
+        if confirmed {
+            self.translation_delete_confirm = None;
+            self.delete_chapter_translations(ctx, &path);
+        } else if close {
+            self.translation_delete_confirm = None;
+        }
+    }
+
+    fn page_picker_dialog(&mut self, ctx: &egui::Context, pal: &Palette) {
+        let Some(chapter) = self.chapter() else {
+            self.page_picker_open = false;
+            return;
+        };
+        let total = chapter.pages.len();
+        if total == 0 {
+            self.page_picker_open = false;
+            return;
+        }
+        let chapter_name = chapter.name.clone();
+        let current = self.reader_current_page_index().min(total - 1);
+        if self.page_picker_page >= total {
+            self.page_picker_page = current;
+        }
+        let mut close = false;
+        let mut jump: Option<usize> = None;
+        egui::Area::new(egui::Id::new("page_picker_backdrop"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(ctx.screen_rect().min)
+            .show(ctx, |ui| {
+                let (rect, response) =
+                    ui.allocate_exact_size(ctx.screen_rect().size(), egui::Sense::click());
+                ui.painter()
+                    .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(150));
+                if response.clicked() {
+                    close = true;
+                }
+            });
+        let card_w = 380.0_f32.min(ctx.screen_rect().width() - 32.0);
+        egui::Area::new(egui::Id::new("page_picker_card"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                egui::Frame::none()
+                    .fill(pal.surface_high)
+                    .rounding(egui::Rounding::same(24.0))
+                    .stroke(egui::Stroke::new(1.0, pal.outline_variant))
+                    .shadow(egui::epaint::Shadow {
+                        offset: egui::vec2(0.0, 8.0),
+                        blur: 28.0,
+                        spread: 0.0,
+                        color: egui::Color32::from_black_alpha(140),
+                    })
+                    .inner_margin(egui::Margin::same(22.0))
+                    .show(ui, |ui| {
+                        ui.set_width(card_w - 44.0);
+                        ui.label(
+                            egui::RichText::new(crate::trf!("Sayfaya git", "Go to page"))
+                                .font(ui_theme::font_bold(19.0))
+                                .color(pal.on_surface),
+                        );
+                        ui.add_space(4.0);
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(&chapter_name)
+                                    .font(ui_theme::font_medium(13.5))
+                                    .color(pal.primary),
+                            )
+                            .truncate(),
+                        );
+                        ui.add_space(6.0);
+                        ui.label(
+                            egui::RichText::new(crate::trf!(
+                                "Sayfa {} / {}",
+                                "Page {} / {}",
+                                current + 1,
+                                total
+                            ))
+                            .font(ui_theme::font_regular(12.5))
+                            .color(pal.on_surface_variant),
+                        );
+                        ui.add_space(10.0);
+                        let mut target = self.page_picker_page.min(total - 1);
+                        let previous = target;
+                        ui.scope(|ui| {
+                            ui.visuals_mut().widgets.inactive.bg_fill =
+                                Palette::alpha(pal.on_surface_variant, 85);
+                            ui.visuals_mut().widgets.hovered.bg_fill =
+                                Palette::alpha(pal.on_surface_variant, 120);
+                            ui.visuals_mut().widgets.active.bg_fill = pal.primary;
+                            ui.spacing_mut().slider_width = (card_w - 44.0 - 16.0).max(120.0);
+                            ui.add(
+                                egui::Slider::new(&mut target, 0..=total - 1)
+                                    .show_value(false)
+                                    .trailing_fill(true),
+                            );
+                        });
+                        if target != previous {
+                            self.page_picker_page = target;
+                            self.page_picker_input = (target + 1).to_string();
+                        }
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            if ui_theme::m3_button(
+                                ui,
+                                pal,
+                                ButtonKind::Tonal,
+                                &crate::trf!("İlk", "First"),
+                                None,
+                                total > 1,
+                            )
+                            .clicked()
+                            {
+                                jump = Some(0);
+                            }
+                            if ui_theme::m3_button(
+                                ui,
+                                pal,
+                                ButtonKind::Tonal,
+                                &crate::trf!("Son", "Last"),
+                                None,
+                                total > 1,
+                            )
+                            .clicked()
+                            {
+                                jump = Some(total - 1);
+                            }
+                            ui.add_space(4.0);
+                            egui::Frame::none()
+                                .fill(pal.surface_container)
+                                .rounding(egui::Rounding::same(9.0))
+                                .stroke(egui::Stroke::new(1.0, pal.outline_variant))
+                                .inner_margin(egui::Margin::symmetric(9.0, 5.0))
+                                .show(ui, |ui| {
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut self.page_picker_input)
+                                            .frame(false)
+                                            .desired_width(46.0)
+                                            .hint_text(format!("1-{total}")),
+                                    );
+                                });
+                            ui.label(
+                                egui::RichText::new(format!("/ {total}"))
+                                    .font(ui_theme::font_regular(12.5))
+                                    .color(pal.on_surface_variant),
+                            );
+                        });
+                        let parsed = self
+                            .page_picker_input
+                            .trim()
+                            .parse::<usize>()
+                            .ok()
+                            .filter(|&page| (1..=total).contains(&page));
+                        if parsed.is_none() {
+                            ui.add_space(4.0);
+                            ui.label(
+                                egui::RichText::new(crate::trf!(
+                                    "1 ile {} arasında bir sayfa girin.",
+                                    "Enter a page between 1 and {}.",
+                                    total
+                                ))
+                                .font(ui_theme::font_regular(11.5))
+                                .color(pal.error),
+                            );
+                        }
+                        ui.add_space(14.0);
+                        ui.horizontal(|ui| {
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui_theme::m3_button(
+                                        ui,
+                                        pal,
+                                        ButtonKind::Filled,
+                                        &crate::trf!("Git", "Go"),
+                                        Some(Icon::ArrowRight),
+                                        parsed.is_some(),
+                                    )
+                                    .clicked()
+                                    {
+                                        jump = parsed.map(|page| page - 1);
+                                    }
+                                    ui.add_space(6.0);
+                                    if ui_theme::m3_button(
+                                        ui,
+                                        pal,
+                                        ButtonKind::Tonal,
+                                        &crate::trf!("Vazgeç", "Cancel"),
+                                        None,
+                                        true,
+                                    )
+                                    .clicked()
+                                    {
+                                        close = true;
+                                    }
+                                },
+                            );
+                        });
+                    });
+            });
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            close = true;
+        }
+        if jump.is_none()
+            && !close
+            && ctx.input(|i| i.key_pressed(egui::Key::Enter))
+        {
+            if let Ok(page) = self.page_picker_input.trim().parse::<usize>() {
+                if (1..=total).contains(&page) {
+                    jump = Some(page - 1);
+                }
+            }
+        }
+        if let Some(page) = jump {
+            self.page_picker_open = false;
+            self.jump_to_page(ctx, page);
+        } else if close {
+            self.page_picker_open = false;
+        }
+    }
+
     fn confirm_delete_dialog(&mut self, ctx: &egui::Context, pal: &Palette) {
         let Some(confirm) = self.download_confirm.clone() else {
             return;
@@ -4397,6 +5899,8 @@ impl ReaderApp {
 
     fn delete_download(&mut self, key: &(String, String)) {
         if let Some(path) = self.downloaded.remove(key) {
+            #[cfg(windows)]
+            self.forget_chapter_translations(&path);
             let _ = downloads::remove_download(&path);
         }
         self.download_errors.remove(key);
@@ -4441,12 +5945,13 @@ impl ReaderApp {
         chapters
     }
 
-    fn open_downloaded_chapter(&mut self, ctx: &egui::Context, manga_name: &str, chapter_name: &str) {
+    /// Adds/updates the offline "İndirilenler" detail entry for a manga and returns
+    /// `(manga_idx, chapter_idx)` for the requested chapter.
+    fn downloaded_detail_entry(&mut self, manga_name: &str, chapter_name: &str) -> Option<(usize, usize)> {
         let chapters = self.downloaded_chapters_for(manga_name);
         if chapters.is_empty() {
-            return;
+            return None;
         }
-        self.library_confirm = None;
         let target_chapter = chapters
             .iter()
             .position(|chapter| chapter.name == chapter_name)
@@ -4477,6 +5982,14 @@ impl ReaderApp {
                 source_label: "İndirilenler".to_string(),
             });
             idx
+        };
+        Some((manga_idx, target_chapter))
+    }
+
+    fn open_downloaded_chapter(&mut self, ctx: &egui::Context, manga_name: &str, chapter_name: &str) {
+        self.library_confirm = None;
+        let Some((manga_idx, target_chapter)) = self.downloaded_detail_entry(manga_name, chapter_name) else {
+            return;
         };
         self.selected_manga = Some(manga_idx);
         self.selected_chapter = None;
@@ -5734,6 +7247,8 @@ impl ReaderApp {
             None
         };
         let last_progress = self.progress.last_for(&name);
+        #[cfg(windows)]
+        self.ensure_manga_chapter_translations(manga_idx);
         let manga = &self.mangas[manga_idx];
         let chapters = manga.chapters.as_deref().unwrap_or_default();
         let continue_idx = last_progress
@@ -5776,6 +7291,8 @@ impl ReaderApp {
         let mut open_request: Option<(usize, usize)> = None;
         let mut download_request: Option<usize> = None;
         let mut delete_chapter_request: Option<usize> = None;
+        let mut translate_request: Option<usize> = None;
+        let mut translation_delete_request: Option<usize> = None;
         let can_read = chapters_loaded && !chapters.is_empty() && !chapters_loading;
         egui::ScrollArea::vertical()
             .id_salt("manga_detail_scroll")
@@ -5997,6 +7514,10 @@ impl ReaderApp {
                     for (idx, chapter) in chapters.iter().enumerate().rev() {
                         let progress = self.progress.get(&name, &chapter.name);
                         let download = self.chapter_download_state(manga, chapter);
+                        #[cfg(windows)]
+                        let translation_info = self.chapter_translation_info_for(manga, chapter);
+                        #[cfg(not(windows))]
+                        let translation_info = None;
                         let (open_clicked, row_action) = chapter_row(
                             ui,
                             &pal,
@@ -6005,10 +7526,15 @@ impl ReaderApp {
                             self.loading_pages == Some((manga_idx, idx)),
                             idx,
                             download,
+                            translation_info,
                         );
                         match row_action {
                             Some(ChapterRowAction::Download) => download_request = Some(idx),
                             Some(ChapterRowAction::Delete) => delete_chapter_request = Some(idx),
+                            Some(ChapterRowAction::Translate) => translate_request = Some(idx),
+                            Some(ChapterRowAction::DeleteTranslation) => {
+                                translation_delete_request = Some(idx)
+                            }
                             None => {}
                         }
                         if open_clicked {
@@ -6021,6 +7547,7 @@ impl ReaderApp {
         self.finish_details(ctx, manga_idx, desktop::DetailActions {
             open: action.or(open_request), download: download_request, delete: delete_chapter_request,
             add: add_library, remove: remove_library, delete_all: delete_all_downloads,
+            translate: translate_request, delete_translation: translation_delete_request,
         });
     }
 
@@ -6046,7 +7573,27 @@ impl ReaderApp {
         let name = self.mangas[manga_idx].name.clone();
         let pal = self.pal();
         let desktop::DetailActions { open: open_request, download: download_request, delete: delete_chapter_request,
-            add: add_library, remove: remove_library, delete_all: delete_all_downloads } = actions;
+            add: add_library, remove: remove_library, delete_all: delete_all_downloads,
+            translate: translate_request, delete_translation: delete_translation_request } = actions;
+        #[cfg(windows)]
+        if let Some(chapter_idx) = translate_request {
+            self.toggle_chapter_batch_translation(ctx, manga_idx, chapter_idx);
+        }
+        #[cfg(windows)]
+        if let Some(chapter_idx) = delete_translation_request {
+            if let Some(path) = self.chapter_archive_path_by_index(manga_idx, chapter_idx) {
+                let chapter_title = self
+                    .mangas
+                    .get(manga_idx)
+                    .and_then(|manga| manga.chapters.as_ref())
+                    .and_then(|chapters| chapters.get(chapter_idx))
+                    .map(|chapter| chapter.name.clone())
+                    .unwrap_or_default();
+                self.translation_delete_confirm = Some((path, format!("{name} — {chapter_title}")));
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = (translate_request, delete_translation_request);
         if let Some(chapter_idx) = download_request {
             self.enqueue_chapter_download(manga_idx, chapter_idx);
         }
@@ -8855,6 +10402,10 @@ impl ReaderApp {
         let mut cover_corners = self.settings.cover_corners;
         let mut ui_scale_percent = self.settings.ui_scale_percent;
         let mut reset_appearance = false;
+        #[cfg(windows)]
+        let mut translation_source = self.settings.translation_source.clone();
+        #[cfg(windows)]
+        let mut translation_target = self.settings.translation_target.clone();
         let local_paths_snapshot = self.local_paths.clone();
         let mut open_picker: Option<LocalPickerMode> = None;
         let mut remove_local_source: Option<usize> = None;
@@ -9018,6 +10569,84 @@ impl ReaderApp {
                         reset_appearance = true;
                     }
                 });
+                #[cfg(windows)]
+                {
+                    ui.add_space(10.0);
+                    let translation_label = crate::trf!("Çeviri", "Translation");
+                    settings_section_label(ui, &pal, &translation_label);
+                    settings_card(ui, &pal, |ui| {
+                        let description = crate::trf!(
+                            "Sayfa çevirisi yalnızca indirilmiş bölümlerde kullanılabilir (Windows). Kaynak ve hedef dili seçin; okuyucudaki Çevir düğmesiyle sayfayı çevirin.",
+                            "Page translation is available only for downloaded chapters (Windows). Pick source and target languages, then translate pages with the Translate button in the reader."
+                        );
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(description)
+                                    .font(ui_theme::font_regular(12.0))
+                                    .color(pal.on_surface_variant),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(10.0);
+                        let source_label = crate::trf!("Kaynak dil", "Source language");
+                        ui.label(
+                            egui::RichText::new(source_label)
+                                .font(ui_theme::font_medium(15.0))
+                                .color(pal.on_surface),
+                        );
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            for &code in crate::translation::SOURCE_LANGS {
+                                if ui_theme::chip(
+                                    ui,
+                                    &pal,
+                                    crate::translation::language_label(code),
+                                    translation_source.as_str() == code,
+                                )
+                                .clicked()
+                                {
+                                    translation_source = code.to_string();
+                                }
+                                ui.add_space(4.0);
+                            }
+                        });
+                        ui.add_space(10.0);
+                        ui_theme::divider(ui, &pal);
+                        ui.add_space(10.0);
+                        let target_label = crate::trf!("Hedef dil", "Target language");
+                        ui.label(
+                            egui::RichText::new(target_label)
+                                .font(ui_theme::font_medium(15.0))
+                                .color(pal.on_surface),
+                        );
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            for &code in crate::translation::TARGET_LANGS {
+                                if ui_theme::chip(
+                                    ui,
+                                    &pal,
+                                    crate::translation::language_label(code),
+                                    translation_target.as_str() == code,
+                                )
+                                .clicked()
+                                {
+                                    translation_target = code.to_string();
+                                }
+                                ui.add_space(4.0);
+                            }
+                        });
+                        ui.add_space(8.0);
+                        let note = crate::trf!(
+                            "Çeviri için internet bağlantısı gerekir (Google çeviri). Modeller ilk kullanımda yüklenir.",
+                            "Translation needs an internet connection (Google Translate). Models load on first use."
+                        );
+                        ui.label(
+                            egui::RichText::new(note)
+                                .font(ui_theme::font_regular(11.5))
+                                .color(pal.on_surface_variant),
+                        );
+                    });
+                }
                 ui.add_space(10.0);
                 settings_section_label(ui, &pal, crate::i18n::t("Dil"));
                 settings_card(ui, &pal, |ui| {
@@ -9299,6 +10928,26 @@ impl ReaderApp {
                 });
                 ui.add_space(18.0);
             });
+        #[cfg(windows)]
+        {
+            let mut translation_changed = false;
+            if self.settings.translation_source != translation_source
+                && crate::translation::is_source_lang(&translation_source)
+            {
+                self.settings.translation_source = translation_source;
+                translation_changed = true;
+            }
+            if self.settings.translation_target != translation_target
+                && crate::translation::is_target_lang(&translation_target)
+            {
+                self.settings.translation_target = translation_target;
+                translation_changed = true;
+            }
+            if translation_changed {
+                self.settings.save();
+                self.cancel_stale_translation_jobs();
+            }
+        }
         if reset_appearance {
             dark = true;
             accent = settings::AccentColor::Blue;
@@ -9442,30 +11091,49 @@ impl ReaderApp {
             .and_then(|m| self.mangas.get(m).map(|manga| manga.name.clone()))
             .unwrap_or_default();
         let total = self.chapter().map_or(0, |c| c.pages.len());
+        let current_page = self.reader_current_page_index().min(total.saturating_sub(1));
         let mut close = false;
+        let mut open_page_picker = false;
+        #[cfg(windows)]
+        let translation_state = self.reader_translation_ui_state();
+        #[cfg(windows)]
+        let mut translation_clicks = ReaderTranslationUiClicks::default();
         ui.allocate_ui_with_layout(
             egui::vec2(ui.available_width(), 54.0),
             egui::Layout::right_to_left(egui::Align::Center),
             |ui| {
                 ui.add_space(10.0);
                 if total > 0 {
-                    let page_label = if self.reading_mode == ReadingMode::Webtoon {
-                        crate::trf!("{total} sayfa", "{total} pages")
-                    } else {
-                        format!("{} / {}", (self.page + 1).min(total), total)
-                    };
+                    let page_label = format!("{} / {}", (current_page + 1).min(total), total);
                     let font = ui_theme::font_medium(12.5);
                     let text_w = ui
                         .painter()
                         .layout_no_wrap(page_label.clone(), font.clone(), pal.on_surface)
                         .size()
                         .x;
-                    let (rect, _) = ui.allocate_exact_size(
+                    let (rect, page_response) = ui.allocate_exact_size(
                         egui::vec2(text_w + 22.0, 28.0),
-                        egui::Sense::hover(),
+                        egui::Sense::click(),
                     );
-                    ui.painter()
-                        .rect_filled(rect, egui::Rounding::same(14.0), pal.surface_high);
+                    let page_response =
+                        page_response.on_hover_text(crate::trf!("Sayfaya git", "Go to page"));
+                    if page_response.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        ui.painter().rect_filled(
+                            rect,
+                            egui::Rounding::same(14.0),
+                            pal.surface_highest,
+                        );
+                    } else {
+                        ui.painter().rect_filled(
+                            rect,
+                            egui::Rounding::same(14.0),
+                            pal.surface_high,
+                        );
+                    }
+                    if page_response.clicked() {
+                        open_page_picker = true;
+                    }
                     ui.painter().rect_stroke(
                         rect,
                         egui::Rounding::same(14.0),
@@ -9484,6 +11152,19 @@ impl ReaderApp {
                         pal.on_surface,
                     );
                     ui.add_space(2.0);
+                }
+                #[cfg(windows)]
+                {
+                    let clicks = reader_translation_controls_ui(ui, &pal, translation_state);
+                    if clicks.toggle {
+                        translation_clicks.toggle = true;
+                    }
+                    if clicks.cancel {
+                        translation_clicks.cancel = true;
+                    }
+                    if clicks.delete {
+                        translation_clicks.delete = true;
+                    }
                 }
                 if ui_theme::icon_button(ui, &pal, Icon::Close, crate::i18n::t("Okuyucuyu kapat (Esc)")).clicked() {
                     close = true;
@@ -9523,12 +11204,21 @@ impl ReaderApp {
         );
         if close {
             self.reader_open = false;
+            self.page_picker_open = false;
             let title = self
                 .selected_manga
                 .and_then(|idx| self.mangas.get(idx))
                 .map(|manga| format!("{} | mihon-rs", manga.name))
                 .unwrap_or_else(|| "mihon-rs".to_string());
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+        } else {
+            if open_page_picker {
+                self.page_picker_open = true;
+                self.page_picker_page = current_page;
+                self.page_picker_input = (current_page + 1).to_string();
+            }
+            #[cfg(windows)]
+            self.apply_reader_translation_clicks(ctx, translation_clicks);
         }
     }
 
@@ -9689,16 +11379,46 @@ impl ReaderApp {
                 ctx.request_repaint();
             }
             let mut request_pages: Vec<usize> = Vec::new();
+            #[cfg(windows)]
+            let mut translation_candidates: Vec<(f32, usize)> = Vec::new();
+            #[cfg(windows)]
+            let translation_keys: Vec<Option<crate::translation::TranslationKey>> =
+                if self.translation_enabled {
+                    self.chapter()
+                        .filter(|chapter| chapter.path.starts_with(&self.download_root))
+                        .map(|chapter| {
+                            chapter
+                                .pages
+                                .iter()
+                                .map(|page_ref| match page_ref {
+                                    PageRef::Local(page_name) => {
+                                        Some(self.translation_key_for_page(&chapter.path, page_name))
+                                    }
+                                    PageRef::Remote(_) => None,
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+            #[cfg(windows)]
+            let translations = &self.translation_cache;
             let textures = &self.webtoon_textures;
             let sizes = &self.webtoon_sizes;
             let pending = &self.webtoon_pending;
             let webtoon_error = self.webtoon_error.clone();
             let zoom = self.webtoon_zoom;
             let session = self.webtoon_session;
+            let jump_target = self.webtoon_scroll_to.map(|page| page.min(total - 1));
+            let jump_ready = jump_target
+                .filter(|&target| (0..=target).all(|page| self.webtoon_sizes.contains_key(&page)));
             let mut first_visible: Option<usize> = None;
+            let mut next_unknown = total;
             egui::ScrollArea::vertical()
                 .id_salt(("reader_webtoon_scroll", session))
                 .auto_shrink([false, false])
+                .animated(false)
                 .show_viewport(ui, |ui, viewport| {
                     if key_scroll != 0.0 {
                         ui.scroll_with_delta_animation(
@@ -9731,9 +11451,25 @@ impl ReaderApp {
                         let row_bottom = content_y + height;
                         content_y = row_bottom;
                         let visible =
-                            row_bottom >= viewport.min.y && row_top <= viewport.max.y;
+                            row_bottom > viewport.min.y && row_top < viewport.max.y;
                         if visible && first_visible.is_none() {
                             first_visible = Some(known);
+                        }
+                        if Some(known) == jump_ready {
+                            // Shift past the page boundary (and the ScrollArea's outer
+                            // item spacing) so the target page becomes the focused page.
+                            let target_rect = row_rect.translate(egui::vec2(0.0, 6.0));
+                            ui.scroll_to_rect(target_rect, Some(egui::Align::TOP));
+                        }
+                        #[cfg(windows)]
+                        if !translation_keys.is_empty() {
+                            let ahead = (row_top - viewport.max.y).max(0.0);
+                            let behind = (viewport.min.y - row_bottom).max(0.0);
+                            if ahead <= WEBTOON_TRANSLATE_AHEAD
+                                && behind <= WEBTOON_TRANSLATE_BEHIND
+                            {
+                                translation_candidates.push((ahead.max(behind), known));
+                            }
                         }
                         // Overlap adjacent pages by a fraction of a pixel to hide any
                         // anti-aliasing seam between two quads.
@@ -9745,10 +11481,20 @@ impl ReaderApp {
                                 row_rect.bottom() + 0.6,
                             ),
                         );
-                        if let Some((texture, _)) = textures.get(&known) {
+                        #[cfg(windows)]
+                        let translated_texture: Option<egui::TextureId> = translation_keys
+                            .get(known)
+                            .and_then(|key| key.as_ref())
+                            .and_then(|key| translations.get(key))
+                            .map(|page| page.texture.id());
+                        #[cfg(not(windows))]
+                        let translated_texture: Option<egui::TextureId> = None;
+                        if let Some(texture_id) = translated_texture
+                            .or_else(|| textures.get(&known).map(|(texture, _)| texture.id()))
+                        {
                             if visible {
                                 ui.painter().image(
-                                    texture.id(),
+                                    texture_id,
                                     img_rect,
                                     egui::Rect::from_min_max(
                                         egui::pos2(0.0, 0.0),
@@ -9790,6 +11536,7 @@ impl ReaderApp {
                         }
                         known += 1;
                     }
+                    next_unknown = known;
                     if known < total {
                         let (prect, prect_resp) = ui.allocate_exact_size(
                             egui::vec2(full_w, 360.0),
@@ -9799,6 +11546,15 @@ impl ReaderApp {
                         let prect_bottom = prect_top + 360.0;
                         let prect_visible =
                             prect_bottom >= viewport.min.y && prect_top <= viewport.max.y;
+                        #[cfg(windows)]
+                        if !translation_keys.is_empty() {
+                            // The next page can be translated before its original image (and
+                            // therefore its height) is fetched; useful for tall webtoon pages.
+                            let ahead = (prect_top - viewport.max.y).max(0.0);
+                            if ahead <= WEBTOON_TRANSLATE_AHEAD {
+                                translation_candidates.push((ahead, known));
+                            }
+                        }
                         if let Some(error) = &webtoon_error {
                             if prect_visible {
                                 ui.painter().text(
@@ -9853,8 +11609,90 @@ impl ReaderApp {
                     self.record_webtoon_progress(focus);
                 }
             }
+            if let Some(target) = jump_ready {
+                self.webtoon_scroll_to = None;
+                self.webtoon_focus = target;
+                self.record_webtoon_progress(target);
+                ctx.request_repaint();
+            }
             for page in request_pages {
                 self.webtoon_request_page(ctx, page);
+            }
+            if jump_ready.is_none() {
+                if let Some(target) = jump_target {
+                    if self.webtoon_error.is_none() {
+                        let mut missing = 0usize;
+                        for page in next_unknown..=target {
+                            if self.webtoon_sizes.contains_key(&page) {
+                                continue;
+                            }
+                            missing += 1;
+                            if !self.webtoon_pending.contains(&page) {
+                                self.webtoon_request_page(ctx, page);
+                            }
+                            if missing >= WEBTOON_JUMP_LOAD_BATCH {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            #[cfg(windows)]
+            {
+                translation_candidates.sort_by(|a, b| {
+                    a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1))
+                });
+                translation_candidates.truncate(WEBTOON_TRANSLATE_NEAR_PAGES);
+                self.webtoon_translation_pages = if translation_keys.is_empty() {
+                    Vec::new()
+                } else {
+                    translation_candidates.iter().map(|&(_, page)| page).collect()
+                };
+                if !translation_keys.is_empty() {
+                    for &(_, page) in &translation_candidates {
+                        if self.translation_pending.len() >= WEBTOON_TRANSLATE_MAX_PENDING {
+                            break;
+                        }
+                        self.request_webtoon_page_translation(ctx, page);
+                    }
+                }
+                if self.translation_enabled && self.webtoon_scroll_to.is_none() {
+                    let status: Option<(String, egui::Color32)> =
+                        match self.current_translation_key() {
+                            Some(key) => {
+                                if let Some(error) = self.translation_errors.get(&key) {
+                                    Some((error.clone(), pal.error))
+                                } else {
+                                    let any_pending = self.chapter().is_some_and(|chapter| {
+                                        self.translation_pending_keys.iter().any(|key| {
+                                            key.chapter_path == chapter.path
+                                        })
+                                    });
+                                    any_pending.then(|| {
+                                        (
+                                            crate::trf!("Çevriliyor…", "Translating…"),
+                                            pal.on_surface_variant,
+                                        )
+                                    })
+                                }
+                            }
+                            None => None,
+                        };
+                    if let Some((text, color)) = status {
+                        reader_status_overlay(ui, &pal, &text, color);
+                    }
+                }
+            }
+            if let Some(target) = self.webtoon_scroll_to {
+                let (text, color) = if let Some(error) = &self.webtoon_error {
+                    (error.clone(), pal.error)
+                } else {
+                    (
+                        crate::trf!("Sayfa {} hazırlanıyor…", "Preparing page {}…", target + 1),
+                        pal.on_surface_variant,
+                    )
+                };
+                reader_status_overlay(ui, &pal, &text, color);
             }
             return;
         }
@@ -9930,6 +11768,28 @@ impl ReaderApp {
                 );
             });
         }
+        #[cfg(windows)]
+        {
+            let pal = Palette::mihon_dark();
+            if self.translation_enabled {
+                if let Some(key) = self.current_translation_key() {
+                    let status: Option<(String, egui::Color32)> =
+                        if let Some(error) = self.translation_errors.get(&key) {
+                            Some((error.clone(), pal.error))
+                        } else if self.translation_pending_keys.contains(&key) {
+                            Some((
+                                crate::trf!("Çevriliyor…", "Translating…"),
+                                pal.on_surface_variant,
+                            ))
+                        } else {
+                            None
+                        };
+                    if let Some((text, color)) = status {
+                        reader_status_overlay(ui, &pal, &text, color);
+                    }
+                }
+            }
+        }
         let ctx2 = ui.ctx().clone();
         if nav < 0 {
             self.prev_page(&ctx2);
@@ -9937,6 +11797,142 @@ impl ReaderApp {
             self.next_page(&ctx2);
         }
     }
+}
+
+/// Bottom-center status pill shown over the reader (page preparation / translation status).
+fn reader_status_overlay(
+    ui: &egui::Ui,
+    pal: &Palette,
+    text: &str,
+    color: egui::Color32,
+) {
+    let font = ui_theme::font_medium(13.0);
+    let galley = ui
+        .ctx()
+        .fonts(|fonts| fonts.layout_no_wrap(text.to_string(), font, color));
+    let size = galley.size() + egui::vec2(24.0, 12.0);
+    let pos = egui::pos2(
+        ui.max_rect().center().x,
+        ui.max_rect().bottom() - 28.0,
+    );
+    let pill = egui::Rect::from_center_size(pos, size);
+    ui.painter().rect_filled(
+        pill,
+        egui::Rounding::same(14.0),
+        Palette::alpha(pal.surface_high, 235),
+    );
+    ui.painter().rect_stroke(
+        pill,
+        egui::Rounding::same(14.0),
+        egui::Stroke::new(1.0, pal.outline_variant),
+    );
+    ui.painter().galley(
+        egui::pos2(pill.left() + 12.0, pill.top() + 6.0),
+        galley,
+        color,
+    );
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy)]
+struct ReaderTranslationUiState {
+    available: bool,
+    enabled: bool,
+    info: Option<ChapterTranslationInfo>,
+    running: bool,
+    can_delete: bool,
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy, Default)]
+struct ReaderTranslationUiClicks {
+    toggle: bool,
+    cancel: bool,
+    delete: bool,
+}
+
+/// Translation controls shared by the Classic and Desktop reader top bars.
+#[cfg(windows)]
+fn reader_translation_controls_ui(
+    ui: &mut egui::Ui,
+    pal: &Palette,
+    state: ReaderTranslationUiState,
+) -> ReaderTranslationUiClicks {
+    let mut clicks = ReaderTranslationUiClicks::default();
+    if let Some(info) = state.info {
+        if info.total > 0 {
+            translation_progress_chip(ui, pal, info);
+            ui.add_space(4.0);
+        }
+    }
+    if state.available {
+        let label = if state.enabled {
+            crate::trf!("Çeviri Açık", "Translation On")
+        } else {
+            crate::trf!("Çevir", "Translate")
+        };
+        if ui_theme::chip(ui, pal, &label, state.enabled).clicked() {
+            clicks.toggle = true;
+        }
+        ui.add_space(4.0);
+    }
+    if state.running {
+        let label = crate::trf!("İptal", "Cancel");
+        if ui_theme::chip(ui, pal, &label, false).clicked() {
+            clicks.cancel = true;
+        }
+        ui.add_space(4.0);
+    }
+    if state.can_delete {
+        let tooltip = crate::trf!("Çeviriyi sil", "Delete translation");
+        if ui_theme::icon_button(ui, pal, Icon::Trash, &tooltip).clicked() {
+            clicks.delete = true;
+        }
+        ui.add_space(2.0);
+    }
+    clicks
+}
+
+/// Translated / remaining page counts with a small circular progress ring for the reader top bar.
+#[cfg(windows)]
+fn translation_progress_chip(ui: &mut egui::Ui, pal: &Palette, info: ChapterTranslationInfo) {
+    let remaining = info.remaining();
+    let percent = format!("{}%", info.percent());
+    let text = crate::trf!(
+        "{}/{} çevrildi · {} kaldı ({})",
+        "{}/{} translated · {} left ({})",
+        info.translated,
+        info.total,
+        remaining,
+        percent
+    );
+    let font = ui_theme::font_medium(11.5);
+    let text_w = ui
+        .painter()
+        .layout_no_wrap(text.clone(), font.clone(), pal.on_surface)
+        .size()
+        .x;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(text_w + 40.0, 28.0), egui::Sense::hover());
+    ui.painter()
+        .rect_filled(rect, egui::Rounding::same(14.0), pal.surface_high);
+    let center = egui::pos2(rect.left() + 15.0, rect.center().y);
+    let complete = info.translated >= info.total;
+    paint_progress_ring(
+        ui.painter(),
+        center,
+        7.5,
+        info.translated as f32 / info.total.max(1) as f32,
+        Palette::alpha(pal.on_surface_variant, 80),
+        if complete { pal.tertiary } else { pal.primary },
+        2.2,
+    );
+    ui.painter().text(
+        egui::pos2(rect.left() + 28.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        text,
+        font,
+        pal.on_surface,
+    );
 }
 
 
@@ -10006,10 +12002,68 @@ fn tag(ui: &mut egui::Ui, pal: &Palette, text: &str, bg: egui::Color32, fg: egui
     let _ = pal;
 }
 
+fn paint_progress_ring(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    radius: f32,
+    fraction: f32,
+    track: egui::Color32,
+    fill: egui::Color32,
+    stroke_width: f32,
+) {
+    painter.circle_stroke(center, radius, egui::Stroke::new(stroke_width, track));
+    let fraction = fraction.clamp(0.0, 1.0);
+    if fraction <= 0.0 {
+        return;
+    }
+    if fraction >= 1.0 {
+        painter.circle_stroke(center, radius, egui::Stroke::new(stroke_width, fill));
+        return;
+    }
+    let steps = ((fraction * 48.0).ceil() as usize).max(2);
+    let mut points = Vec::with_capacity(steps + 1);
+    for step in 0..=steps {
+        let angle = -std::f32::consts::FRAC_PI_2
+            + std::f32::consts::TAU * fraction * (step as f32 / steps as f32);
+        points.push(center + egui::vec2(angle.cos(), angle.sin()) * radius);
+    }
+    painter.add(egui::Shape::line(
+        points,
+        egui::Stroke::new(stroke_width, fill),
+    ));
+}
+
+fn chapter_translation_tooltip(info: ChapterTranslationInfo, clickable: bool) -> String {
+    let counts = crate::trf!(
+        "{}/{} çevrildi · {} kaldı (%{}).",
+        "{}/{} translated · {} left ({}%).",
+        info.translated,
+        info.total,
+        info.remaining(),
+        info.percent()
+    );
+    let action = if info.active {
+        crate::trf!("Çeviriyi iptal et", "Cancel translation")
+    } else if info.total > 0 && info.translated >= info.total {
+        crate::trf!("Çeviri tamamlandı", "Translation complete")
+    } else if info.translated > 0 || info.failed > 0 {
+        crate::trf!("Çeviriye devam et", "Continue translation")
+    } else {
+        crate::trf!("Bu bölümü çevir", "Translate this chapter")
+    };
+    if clickable {
+        format!("{action}\n{counts}")
+    } else {
+        counts
+    }
+}
+
 #[derive(Clone, Copy)]
 enum ChapterRowAction {
     Download,
     Delete,
+    Translate,
+    DeleteTranslation,
 }
 
 fn chapter_row(
@@ -10020,6 +12074,7 @@ fn chapter_row(
     loading: bool,
     row_id: usize,
     download: Option<DownloadUiState>,
+    translation: Option<ChapterTranslationInfo>,
 ) -> (bool, Option<ChapterRowAction>) {
     let avail_w = ui.available_width();
     let height = if pal.desktop { desktop::details::ROW_HEIGHT } else { 62.0 };
@@ -10028,22 +12083,40 @@ fn chapter_row(
         egui::pos2(rect.left() + 8.0, rect.top() + 1.0),
         egui::pos2(rect.right() - 8.0, rect.bottom() - 1.0),
     );
-    let main_right = if download.is_some() {
-        inner.right() - 46.0
+    let translation_control = translation.filter(|info| info.total > 0);
+    let translation_delete_visible =
+        translation_control.is_some_and(|info| info.translated > 0);
+    let translation_clickable = translation_control.is_some_and(|info| {
+        info.active || info.translated < info.total || info.failed > 0
+    });
+    let slot_count = usize::from(download.is_some())
+        + usize::from(translation_control.is_some())
+        + usize::from(translation_delete_visible);
+    let controls_width = if slot_count == 0 {
+        0.0
     } else {
-        inner.right()
+        46.0 + 42.0 * (slot_count - 1) as f32
     };
+    let main_right = inner.right() - controls_width;
     let main_rect = egui::Rect::from_min_max(inner.min, egui::pos2(main_right, inner.bottom()));
     let main_response = ui.interact(
         main_rect,
         ui.id().with(("chapter_open", row_id)),
         egui::Sense::click(),
     );
+    let download_center_x = download.is_some().then_some(inner.right() - 22.0);
+    let translate_slot = usize::from(download.is_some());
+    let translate_center_x = translation_control
+        .is_some()
+        .then_some(inner.right() - 22.0 - 42.0 * translate_slot as f32);
+    let delete_slot = translate_slot + usize::from(translation_control.is_some());
+    let delete_center_x = translation_delete_visible
+        .then_some(inner.right() - 22.0 - 42.0 * delete_slot as f32);
     let mut icon_response: Option<egui::Response> = None;
     let mut icon_rect = egui::Rect::NOTHING;
-    if let Some(state) = download {
+    if let (Some(state), Some(center_x)) = (download, download_center_x) {
         icon_rect = egui::Rect::from_center_size(
-            egui::pos2(inner.right() - 22.0, inner.center().y),
+            egui::pos2(center_x, inner.center().y),
             egui::vec2(40.0, 40.0),
         );
         let sense = match state {
@@ -10058,7 +12131,55 @@ fn chapter_row(
             sense,
         ));
     }
-    let row_action = if icon_response.as_ref().is_some_and(|resp| resp.clicked()) {
+    let mut translate_response: Option<egui::Response> = None;
+    let mut translate_rect = egui::Rect::NOTHING;
+    if let (Some(info), Some(center_x)) = (translation_control, translate_center_x) {
+        translate_rect = egui::Rect::from_center_size(
+            egui::pos2(center_x, inner.center().y),
+            egui::vec2(40.0, 40.0),
+        );
+        let sense = if translation_clickable {
+            egui::Sense::click()
+        } else {
+            egui::Sense::hover()
+        };
+        let response = ui.interact(
+            translate_rect,
+            ui.id().with(("chapter_translate", row_id)),
+            sense,
+        );
+        translate_response = Some(response.on_hover_text(chapter_translation_tooltip(
+            info,
+            translation_clickable,
+        )));
+    }
+    let mut delete_translation_response: Option<egui::Response> = None;
+    let mut delete_translation_rect = egui::Rect::NOTHING;
+    if let Some(center_x) = delete_center_x {
+        delete_translation_rect = egui::Rect::from_center_size(
+            egui::pos2(center_x, inner.center().y),
+            egui::vec2(40.0, 40.0),
+        );
+        let response = ui.interact(
+            delete_translation_rect,
+            ui.id().with(("chapter_translation_delete", row_id)),
+            egui::Sense::click(),
+        );
+        delete_translation_response = Some(response.on_hover_text(crate::trf!(
+            "Kaydedilmiş çeviriyi sil",
+            "Delete saved translation"
+        )));
+    }
+    let row_action = if translate_response.as_ref().is_some_and(|resp| resp.clicked())
+        && translation_clickable
+    {
+        Some(ChapterRowAction::Translate)
+    } else if delete_translation_response
+        .as_ref()
+        .is_some_and(|resp| resp.clicked())
+    {
+        Some(ChapterRowAction::DeleteTranslation)
+    } else if icon_response.as_ref().is_some_and(|resp| resp.clicked()) {
         match download {
             Some(DownloadUiState::Available) | Some(DownloadUiState::Failed) => {
                 Some(ChapterRowAction::Download)
@@ -10073,15 +12194,53 @@ fn chapter_row(
     if !ui.is_rect_visible(rect) {
         return (main_response.clicked(), row_action);
     }
+    let translation_subtitle = translation_control.and_then(|info| {
+        if info.translated == 0 && !info.active && info.failed == 0 {
+            return None;
+        }
+        let remaining = info.remaining();
+        Some(if info.failed > 0 {
+            crate::trf!(
+                "{}/{} çevrildi · {} kaldı · {} hata",
+                "{}/{} translated · {} left · {} failed",
+                info.translated,
+                info.total,
+                remaining,
+                info.failed
+            )
+        } else {
+            crate::trf!(
+                "{}/{} çevrildi · {} kaldı",
+                "{}/{} translated · {} left",
+                info.translated,
+                info.total,
+                remaining
+            )
+        })
+    });
     let icon_hovered = icon_response.as_ref().is_some_and(|resp| resp.hovered());
+    let translate_hovered = translate_response.as_ref().is_some_and(|resp| resp.hovered());
+    let delete_translation_hovered = delete_translation_response
+        .as_ref()
+        .is_some_and(|resp| resp.hovered());
     let main_hovered = main_response.hovered();
-    if main_hovered || icon_hovered {
+    if main_hovered || icon_hovered || translate_hovered || delete_translation_hovered {
         ui.painter()
             .rect_filled(inner, egui::Rounding::same(12.0), pal.surface_high);
     }
     if pal.desktop {
         ui_theme::paint_hairline(ui.painter(), inner.left_bottom(), inner.right_bottom(), pal);
-        desktop::details::chapter_content(ui, pal, main_rect, chapter, progress, loading, download, &main_response);
+        desktop::details::chapter_content(
+            ui,
+            pal,
+            main_rect,
+            chapter,
+            progress,
+            loading,
+            download,
+            translation_control,
+            &main_response,
+        );
         if let (Some(resp), Some(state)) = (&icon_response, download) {
             let label = match state {
                 DownloadUiState::Available => desktop::tr("Bölümü indir", "Download chapter"),
@@ -10094,7 +12253,9 @@ fn chapter_row(
         }
     } else {
         let completed = progress.is_some_and(progress_is_completed);
-        let subtitle = if chapter.error.is_some() {
+        let subtitle = if let Some(translation_subtitle) = translation_subtitle {
+            translation_subtitle
+        } else if chapter.error.is_some() {
             crate::i18n::t("okunamıyor").to_string()
         } else if !chapter.pages_loaded {
             if loading {
@@ -10234,7 +12395,68 @@ fn chapter_row(
             }
         }
     }
+    if let Some(info) = translation_control {
+        let center = translate_rect.center();
+        let complete = info.translated >= info.total;
+        if translate_hovered && translation_clickable {
+            ui.painter()
+                .circle_filled(center, 19.0, pal.surface_highest);
+        }
+        let radius = 15.5;
+        let track = Palette::alpha(pal.on_surface_variant, 70);
+        let fill = if complete { pal.tertiary } else { pal.primary };
+        paint_progress_ring(
+            ui.painter(),
+            center,
+            radius,
+            info.translated as f32 / info.total as f32,
+            track,
+            fill,
+            2.6,
+        );
+        if info.translated > 0 || info.active {
+            ui.painter().text(
+                center,
+                egui::Align2::CENTER_CENTER,
+                format!("{}%", info.percent()),
+                ui_theme::font_medium(9.5),
+                if complete { pal.tertiary } else { pal.on_surface },
+            );
+        } else {
+            ui_theme::paint_icon(
+                ui.painter(),
+                egui::Rect::from_center_size(center, egui::vec2(18.0, 18.0)),
+                Icon::Translate,
+                if translate_hovered {
+                    pal.primary
+                } else {
+                    pal.on_surface_variant
+                },
+                1.7,
+            );
+        }
+    }
+    if translation_delete_visible {
+        let center = delete_translation_rect.center();
+        if delete_translation_hovered {
+            ui.painter()
+                .circle_filled(center, 19.0, pal.surface_highest);
+        }
+        ui_theme::paint_icon(
+            ui.painter(),
+            egui::Rect::from_center_size(center, egui::vec2(19.0, 19.0)),
+            Icon::Trash,
+            if delete_translation_hovered {
+                pal.error
+            } else {
+                pal.on_surface_variant
+            },
+            1.8,
+        );
+    }
     let clickable_hover = main_hovered
+        || (translate_hovered && translation_clickable)
+        || delete_translation_hovered
         || (icon_hovered
             && matches!(
                 download,
@@ -11498,6 +13720,12 @@ impl eframe::App for ReaderApp {
             }
         }
         self.poll_extensions(ctx);
+        #[cfg(windows)]
+        {
+            self.poll_translations(ctx);
+            self.prefetch_paged_translations(ctx);
+            self.schedule_batch_translation(ctx);
+        }
         self.poll_folder(ctx);
         if self.changing_folder() {
             if ctx.input(|i| i.viewport().close_requested()) { ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose); }
@@ -11529,6 +13757,26 @@ impl eframe::App for ReaderApp {
             self.webtoon_error = None;
             self.webtoon_focus = 0;
         }
+        #[cfg(windows)]
+        if !self.reader_open
+            && (self.translation_enabled
+                || self.translation_shown.is_some()
+                || !self.webtoon_translation_pages.is_empty()
+                || !self.translation_cache.is_empty()
+                || !self.translation_errors.is_empty())
+        {
+            // Free translated page textures and drop the translation state when the reader closes.
+            self.translation_enabled = false;
+            self.translation_shown = None;
+            self.webtoon_translation_pages.clear();
+            self.translation_cache.clear();
+            self.translation_order.clear();
+            self.translation_errors.clear();
+        }
+        if !self.reader_open {
+            self.page_picker_open = false;
+            self.webtoon_scroll_to = None;
+        }
         if self.tab != Tab::Browse
             || self.online_source.is_some()
             || self.browse_extensions_open
@@ -11556,11 +13804,21 @@ impl eframe::App for ReaderApp {
             self.key_capture = None;
         }
         let captcha_active = self.captcha.is_active();
+        let translation_dialog_open = {
+            #[cfg(windows)]
+            {
+                self.translation_delete_confirm.is_some()
+            }
+            #[cfg(not(windows))]
+            {
+                false
+            }
+        };
         if self.settings.desktop && !self.reader_open {
             self.desktop_nav(ctx, captcha_active);
         }
         if self.reader_open {
-            if !captcha_active {
+            if !captcha_active && !self.page_picker_open && !translation_dialog_open {
                 self.handle_keys(ctx);
             }
             if self.reader_open {
@@ -11614,6 +13872,9 @@ impl eframe::App for ReaderApp {
                             .inner_margin(egui::Margin::same(0.0)),
                     )
                     .show(ctx, |ui| self.reader_pages_ui(ui, ctx));
+            }
+            if self.reader_open && self.page_picker_open {
+                self.page_picker_dialog(ctx, &Palette::mihon_dark());
             }
         }
         if !self.reader_open {
@@ -11675,6 +13936,11 @@ impl eframe::App for ReaderApp {
                     }
                 });
         }
+        #[cfg(windows)]
+        {
+            let pal = self.pal();
+            self.translation_delete_dialog(ctx, &pal);
+        }
         if !ctx.input(|i| i.raw.hovered_files.is_empty()) {
             let pal = self.pal();
             let screen = ctx.screen_rect();
@@ -11715,6 +13981,34 @@ impl eframe::App for ReaderApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chapter_translation_progress_counts_and_percent() {
+        let none = ChapterTranslationInfo::default();
+        assert_eq!((none.remaining(), none.percent()), (0, 0));
+        let half = ChapterTranslationInfo {
+            translated: 1,
+            total: 2,
+            failed: 0,
+            active: true,
+        };
+        assert_eq!((half.remaining(), half.percent()), (1, 50));
+        let almost = ChapterTranslationInfo {
+            translated: 227,
+            total: 228,
+            failed: 0,
+            active: true,
+        };
+        // 100% is reserved for actually completed chapters.
+        assert_eq!((almost.remaining(), almost.percent()), (1, 99));
+        let done = ChapterTranslationInfo {
+            translated: 228,
+            total: 228,
+            failed: 0,
+            active: false,
+        };
+        assert_eq!((done.remaining(), done.percent()), (0, 100));
+    }
 
     fn test_source(id: &str, lang: &str, apk_pkg: Option<&str>) -> OnlineSource {
         let kind = if let Some(pkg) = apk_pkg {

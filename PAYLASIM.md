@@ -11,7 +11,7 @@ Git ve bir GitHub hesabı gerekir. Proje klasöründe PowerShell açın:
 git init
 git add .
 git status
-git commit -m "mihon-rs v0.1.0"
+git commit -m "mihon-rs v0.3.0"
 git branch -M main
 git remote add origin https://github.com/KULLANICI/mihon-rs.git
 git push -u origin main
@@ -30,6 +30,8 @@ Gerekenler yerel olarak mevcut olmalıdır:
 - `bridge/suwayomi/Suwayomi-Server-v2.4.2373.jar`
 - Derlenmiş köprü sınıfları: `bridge/classes/`, `bridge/libs/`, `bridge/suwayomi-classes/`,
   `bridge/suwayomi-overlay-classes/`
+- Windows çeviri özelliği için: `models/` klasörü (tespit/inpainting/OCR ONNX modelleri ve sözlükleri) ile
+  `translate-runtime/` içindeki `DirectML.dll`, `dxcompiler.dll`, `dxil.dll`, `webgpu_dawn.dll` dosyaları
 
 Paketi üretmek için:
 
@@ -37,28 +39,35 @@ Paketi üretmek için:
 powershell -ExecutionPolicy Bypass -File .\package_release.ps1
 ```
 
-- Varsayılan sürüm `0.1.0`'dır; farklı sürüm için: `-Version 0.1.1`
+- Varsayılan sürüm `0.3.0`'dır; farklı sürüm için: `-Version 0.3.1`
 - Sadece yeniden paketlemek (derlemeden): `-SkipBuild`
 - Sonuçlar `dist/` klasörüne yazılır:
-  - `dist\mihon-rs-windows-x64-0.1.0.zip` (~350-400 MB)
-  - `dist\mihon-rs-windows-x64-0.1.0-SHA256SUMS.txt`
-- Script derleme için `cargo build --release` çalıştırır; `build.cmd` gibi GNU/MinGW araç zincirini
-  otomatik seçer. `target/release/mihon-rs.exe` pakete girer.
+  - `dist\mihon-rs-windows-x64-0.3.0.zip` (~350-400 MB)
+  - `dist\mihon-rs-windows-x64-0.3.0-SHA256SUMS.txt`
+- Script derleme için `cargo build --release` çalıştırır; kuruluysa GNU/MinGW araç zincirini, değilse
+  varsayılan (ör. MSVC) toolchain'i kullanır. `target/release/mihon-rs.exe` pakete girer.
 
 ZIP içeriği:
 
 ```text
 mihon-rs-windows-x64/
   mihon-rs.exe
+  DirectML.dll
+  dxcompiler.dll
+  dxil.dll
+  webgpu_dawn.dll
   run.cmd
   README.md
   README.en.md
   RELEASE_NOTES.md
   KURULUM.md
+  KURULUM.en.md
   LICENSE
   THIRD_PARTY_NOTICES.md
   PAYLASIM.md
   VERSION.txt
+  models/
+    detection/ inpainting/ ocr/
   library/
     OKUBENI.txt
   bridge/
@@ -72,14 +81,17 @@ mihon-rs-windows-x64/
       libs/
 ```
 
+Linux arşivi (`dist/mihon-rs-linux-x64-0.3.0.tar.gz`) `packaging/package_linux.py` ile üretilir;
+çeviri modelleri/DLL'leri Linux arşivine girmez.
+
 Kullanıcı verileri (`%LOCALAPPDATA%\mihon-rs`), `library/`, indirilenler veya eklenti APK/JAR'ları
 ZIP'e ve repoya **girmez**.
 
 ## 3. GitHub Release yayınlama
 
 1. GitHub depo sayfasında **Releases → Draft a new release** seçin.
-2. **Choose a tag**: `v0.1.0` yazıp yeni etiket oluşturun.
-3. **Release title**: `mihon-rs v0.1.0 - Windows x64`
+2. **Choose a tag**: `v0.3.0` yazıp yeni etiket oluşturun.
+3. **Release title**: `mihon-rs v0.3.0 - Windows x64`
 4. **Describe this release** alanına kısa bir açıklama ekleyin (örnek aşağıda).
 5. `dist` klasöründeki `.zip` ve `-SHA256SUMS.txt` dosyalarını sürükleyip bırakın.
 6. **Publish release** deyin.
@@ -100,8 +112,8 @@ Ayrıntılar: `KURULUM.md` • Değişiklikler: `README.md` / `DEVAM.md`
 
 1. Değişiklikleri commit edip `git push` yapın.
 2. Sürüm numarasını `Cargo.toml` içinde güncelleyin (isteğe bağlı).
-3. `.\package_release.ps1 -Version 0.1.1` çalıştırın.
-4. Yeni tag (`v0.1.1`) ile Release oluşturup yeni ZIP ve SHA256 dosyasını yükleyin.
+3. `.\package_release.ps1 -Version 0.3.1` çalıştırın.
+4. Yeni tag (`v0.3.1`) ile Release oluşturup yeni ZIP ve SHA256 dosyasını yükleyin.
    Eski release'leri silmeyin; kullanıcılar geri dönmek isteyebilir.
 
 ## 5. Yasal / lisans kontrol listesi
@@ -122,7 +134,7 @@ Ayrıntılar: `KURULUM.md` • Değişiklikler: `README.md` / `DEVAM.md`
    ```powershell
    git init
    git add .
-   git commit -m "mihon-rs v0.1.0"
+   git commit -m "mihon-rs v0.3.0"
    git branch -M main
    git remote add origin https://github.com/YOUR_USER/mihon-rs.git
    git push -u origin main
@@ -131,11 +143,11 @@ Ayrıntılar: `KURULUM.md` • Değişiklikler: `README.md` / `DEVAM.md`
 2. Build/package the Windows release locally:
 
    ```powershell
-   powershell -ExecutionPolicy Bypass -File .\package_release.ps1 -Version 0.1.0
+   powershell -ExecutionPolicy Bypass -File .\package_release.ps1 -Version 0.3.0
    ```
 
-3. On GitHub open **Releases → Draft a new release**, create tag `v0.1.0`, and upload both files
-   from `dist/` (`mihon-rs-windows-x64-0.1.0.zip` and `-SHA256SUMS.txt`). Use `RELEASE_NOTES.md` as
+3. On GitHub open **Releases → Draft a new release**, create tag `v0.3.0`, and upload both files
+   from `dist/` (`mihon-rs-windows-x64-0.3.0.zip` and `-SHA256SUMS.txt`). Use `RELEASE_NOTES.md` as
    the release description (English + Turkish notes are included).
 
 The repository contains source code and license/notice files only. The release ZIP contains the

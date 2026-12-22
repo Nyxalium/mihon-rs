@@ -44,6 +44,8 @@ pub(super) struct DetailActions {
     pub open: Option<(usize, usize)>,
     pub download: Option<usize>,
     pub delete: Option<usize>,
+    pub translate: Option<usize>,
+    pub delete_translation: Option<usize>,
     pub add: bool,
     pub remove: bool,
     pub delete_all: bool,

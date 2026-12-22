@@ -1,4 +1,4 @@
-# Optional CI workflow: Linux x64 build and GitHub Release upload.
+﻿# Optional CI workflow: Linux x64 build and GitHub Release upload.
 # Move this file to .github/workflows/linux-release.yml and push with a token that has
 # "workflow" scope (or enable it from the GitHub web UI) to run it via Actions -> Linux Release.
 
@@ -10,7 +10,7 @@ on:
       tag:
         description: "Release tag to upload assets to"
         required: true
-        default: "v0.2.1"
+        default: "v0.3.0"
 
 permissions:
   contents: write
@@ -69,7 +69,7 @@ jobs:
           set -euo pipefail
           python3 packaging/package_linux.py --binary target/release/mihon-rs --jre-from bridge/jre --skip-bridge-populate
           ls -lh dist/mihon-rs-linux-x64-*
-          cat dist/mihon-rs-linux-x64-0.2.1-SHA256SUMS.txt
+          cat dist/mihon-rs-linux-x64-0.3.0-SHA256SUMS.txt
 
       - name: Upload assets to GitHub Release
         env:
@@ -77,17 +77,17 @@ jobs:
           TAG: ${{ github.event.inputs.tag }}
         run: |
           set -euo pipefail
-          if [ -z "${TAG:-}" ]; then TAG="v0.2.1"; fi
+          if [ -z "${TAG:-}" ]; then TAG="v0.3.0"; fi
           gh release upload "$TAG" \
-            dist/mihon-rs-linux-x64-0.2.1.tar.gz \
-            dist/mihon-rs-linux-x64-0.2.1-SHA256SUMS.txt \
+            dist/mihon-rs-linux-x64-0.3.0.tar.gz \
+            dist/mihon-rs-linux-x64-0.3.0-SHA256SUMS.txt \
             --clobber
 
       - name: Upload workflow artifact (backup)
         uses: actions/upload-artifact@v4
         with:
-          name: mihon-rs-linux-x64-0.2.1
+          name: mihon-rs-linux-x64-0.3.0
           path: |
-            dist/mihon-rs-linux-x64-0.2.1.tar.gz
-            dist/mihon-rs-linux-x64-0.2.1-SHA256SUMS.txt
+            dist/mihon-rs-linux-x64-0.3.0.tar.gz
+            dist/mihon-rs-linux-x64-0.3.0-SHA256SUMS.txt
           if-no-files-found: error

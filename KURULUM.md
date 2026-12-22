@@ -26,12 +26,35 @@ Ayrıntılı İngilizce kurulum: `KURULUM.en.md`.
 ## Kurulum / Install
 
 1. `mihon-rs-windows-x64-<sürüm>.zip` dosyasını indirip **tamamen** bir klasöre çıkarın.
-   Sadece `mihon-rs.exe` dosyasını taşımayın; `bridge/` klasörü exe ile aynı klasörde kalmalıdır.
+   Sadece `mihon-rs.exe` dosyasını taşımayın; `bridge/` klasörü, `models/` klasörü ve exe yanındaki
+   DLL'ler (`DirectML.dll`, `dxcompiler.dll`, `dxil.dll`, `webgpu_dawn.dll`) exe ile aynı klasörde kalmalıdır.
 2. `run.cmd` dosyasına çift tıklayın (veya `mihon-rs.exe` dosyasını açın).
    `run.cmd` kütüphane klasörü olarak yanındaki `library/` klasörünü kullanır; yoksa oluşturulur.
 3. Windows SmartScreen "Windows korumalı bilgisayarınızı korudu" derse **Daha fazla bilgi → Yine de çalıştır**
    seçin (dosya imzasızdır).
 4. Program ilk açılışta boş bir kütüphane ve boş bir uzantı kataloğuyla gelir.
+
+### Uygulama içi çeviri (yalnızca Windows)
+
+Windows ZIP'i çeviri modellerini (`models/`) ve GPU çalışma zamanı DLL'lerini exe'nin yanına paketler.
+
+- Çeviri **yalnızca önceden indirilmiş bölümlerde** (etkin indirme klasöründeki CBZ dosyaları;
+  varsayılan `%LOCALAPPDATA%\mihon-rs\downloads`, **Ayarlar → İndirilenler** bölümünden değiştirilebilir)
+  kullanılabilir. Çevrimiçi sayfalar, indirilmemiş bölümler ve yerel kütüphane klasörleri kapsam dışıdır.
+- İndirilmiş bir bölümü açıp okuyucu üst çubuğundaki **Çevir** düğmesine basın (Klasik ve Masaüstü
+  düzenlerinde; sayfa ve Webtoon modları desteklenir). Ya da manga detay ekranında indirilmiş bölüm
+  satırındaki dairesel ilerleme düğmesine basarak bölümün tamamını okuyucuyu açmadan arka planda çevirin.
+- Daire yüzdeyi, satır alt yazısı ve okuyucu üst çubuğu `çevrilen / toplam` ve kalan sayfa sayısını gösterir.
+  Çalışırken daireye veya okuyucudaki **İptal** düğmesine basmak çeviriyi durdurur; tamamlanmış sayfalar korunur.
+  Çöp kutusu simgesi (onaydan sonra) o bölümün kayıtlı tüm çevirilerini siler. İndirilen bölümleri silmek ve
+  **Seriyi unut** işlemi de o bölümlerin kayıtlı çevirilerini kaldırır.
+- Çevrilen sayfalar `%LOCALAPPDATA%\mihon-rs\translations\v1\` altında saklanır (indirme klasörüne göre
+  ayrılır; farklı klasörlerdeki aynı adlı bölümler çakışmaz) ve bölümü veya uygulamayı yeniden açtığınızda
+  otomatik yüklenir. İndirme klasörü taşındığında kayıtlı çeviriler de birlikte taşınır.
+- Kaynak/hedef dili **Ayarlar → Çeviri** (Klasik) veya **Ayarlar → Diller → Çeviri** (Masaüstü; varsayılan
+  Japonca → Türkçe) bölümünden seçin. Metin çevirisi Google Translate kullanır, bu yüzden internet gerekir;
+  tespit/OCR/inpainting cihazda ONNX Runtime ile çalışır (DirectML GPU, gerekirse CPU'ya düşer). İlk çeviride
+  modeller yüklenir (birkaç saniye). Linux sürümünde çeviri bulunmaz.
 
 ## Uzantıları ekleme / Adding extensions
 
@@ -63,17 +86,21 @@ tek başına manga olarak açılabilir; bir manga klasörünün içine konursa o
 
 ## Görünüm / Appearance
 
-**Daha Fazla → Ayarlar → Görünüm** bölümünden koyu/açık tema, **vurgu rengi** (mavi, mor, yeşil, turuncu,
-pembe, turkuaz), **OLED siyah arka plan**, kapaklar için **köşe yuvarlaklığı** (keskin, standart, yuvarlak)
-ve **arayüz ölçeği** (%90–130) değiştirilebilir. **Görünüm varsayılanlarına dön** yalnızca görünüm
-ayarlarını sıfırlar; kütüphane ve uzantılar etkilenmez.
+**Daha Fazla → Ayarlar → Görünüm** bölümünden düzen (**Klasik** veya **Masaüstü**), koyu/açık tema,
+**vurgu rengi** (mavi, mor, yeşil, turuncu, pembe, turkuaz), **OLED siyah arka plan**, kapaklar için
+**köşe yuvarlaklığı** (keskin, standart, yuvarlak) ve **arayüz ölçeği** (%90–130) değiştirilebilir.
+**Görünüm varsayılanlarına dön** yalnızca görünüm ayarlarını sıfırlar; kütüphane ve uzantılar etkilenmez.
+Okuma dilleri ve çeviri dilleri Diller sayfasında (Masaüstü) veya ilgili Ayarlar bölümlerinde (Klasik),
+indirme klasörü **Ayarlar → İndirilenler** bölümündedir.
 
 ## Verileriniz / Your data
 
 - Kütüphane, ayarlar, okuma ilerlemesi, indirilen bölümler ve eklentiler kullanıcı profilinde tutulur:
   `%LOCALAPPDATA%\mihon-rs` (Linux'ta `~/.local/share/mihon-rs` veya `$XDG_DATA_HOME/mihon-rs`).
 - Programı silmek için uygulamayı kapatıp bu klasörü ve uygulama klasörünü silebilirsiniz.
-- İndirilen bölümler `%LOCALAPPDATA%\mihon-rs\downloads` altında CBZ olarak saklanır.
+- İndirilen bölümler etkin indirme klasöründe (varsayılan `%LOCALAPPDATA%\mihon-rs\downloads`,
+  **Ayarlar → İndirilenler** bölümünden değiştirilebilir) CBZ olarak saklanır.
+- Çevrilmiş sayfalar `%LOCALAPPDATA%\mihon-rs\translations\v1\` altında JPEG olarak saklanır.
 - Yedek almak için uygulamayı kapatıp `%LOCALAPPDATA%\mihon-rs` klasörünü kopyalamanız yeterlidir.
 
 ## Sorun giderme / Troubleshooting

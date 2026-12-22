@@ -11,21 +11,53 @@ extension workflow, written in Rust with egui/eframe.
   Added sources are persisted and covers are extracted automatically from the archive's first page.
 - Online sources through Android APK/JAR extensions via an embedded Suwayomi/AndroidCompat Java
   bridge (bundled JRE).
+- **Optional Desktop layout:** switch between the default Classic layout and a new Desktop layout
+  in **Settings → Appearance → Layout** (sidebar navigation, responsive library/source grids,
+  resume carousel, grouped history by title or local date, separate extension views with package
+  filtering, dedicated reader header/tools and its own settings pages).
+- **Reading languages:** sidebar, search and catalog language filters are selectable in
+  **Settings → Languages** and remembered across restarts.
+- **Custom download folder:** change, move, rescan or restore the downloads folder in
+  **Settings → Downloads**. Moves ask for confirmation and verify copied chapters before deleting
+  originals; active downloads or translations block folder changes.
+- **History and download cleanup:** clear a chapter's progress, clear all history, or **Forget
+  series** (removes history, library entry, downloads and saved translations). Deleting downloads
+  also removes their saved translation caches.
 - Extension repository management (Keiyoushi or any compatible `index.json` / `index.pb` repository)
   with install/update/remove, extension icons, cover and detail-page fallback extraction.
 - MangaDex, Webtoon Hattı and other sources with masquerade/Cloudflare handling in an invisible
   helper browser when needed.
 - Reader: left-to-right, right-to-left and continuous Webtoon modes, fit width/height, zoom,
   keyboard shortcuts, reading progress and completed-only markers.
+- **Page jump:** click the page counter in the reader top bar to open a page picker with slider,
+  numeric input, First/Last and Go buttons. Works in paged and Webtoon modes (Webtoon loads missing
+  pages up to the target and scrolls there).
+- **On-device translation (Windows, downloaded chapters only):** OCR + translation + inpainting with
+  the embedded `comic-translate-core` crate and bundled ONNX models; no separate translation app.
+  Works for CBZ chapters in the active downloads folder (default `%LOCALAPPDATA%\mihon-rs\downloads`,
+  customizable in **Settings → Downloads**).
+  - Translate button in the reader header (Classic and Desktop; paged + Webtoon) and batch
+    translation from the chapter list of downloaded chapters without opening the reader. Circular
+    progress ring shows percentage; rows and the reader header show `translated / total` and
+    remaining pages.
+  - Cancel from the chapter list or reader; delete saved translations with confirmation; translated
+    pages are cached on disk per downloads folder and automatically shown again when the chapter/app
+    is reopened. Changing the downloads folder moves cached translations along; changing the
+    source/target language cancels old in-flight jobs.
+  - Two parallel translation workers, read-ahead for paged reading and parallel batch pages; Google
+    Translate is used for the text (internet required). Source/target languages are configurable in
+    **Settings → Translation** (Classic) or **Settings → Languages → Translation** (Desktop; default
+    Japanese → Turkish).
 - Real update tracking for online library entries with update badges on cards and navigation.
 - Performance: visible-only cover loading with pass-aware cache eviction, worker-thread page
   preparation with direct RGB/grayscale paths, borrowed chapter lists and cached sort keys, plus
   ZIP/EPUB export that reuses a single archive reader per chapter.
 - Parallel chapter downloads (configurable concurrency) with segmented HTTP Range downloads,
   resume, CBZ output, delete/cancel controls.
-- Persistent settings: Turkish/English interface, appearance (dark/light theme, six accent colors,
-  OLED black mode, cover corner rounding, 90%–130% interface scale), NSFW visibility, reader mode,
-  fit width, library sort, download concurrency/connections and keyboard bindings.
+- Persistent settings: Turkish/English interface, Classic/Desktop layout, appearance (dark/light
+  theme, six accent colors, OLED black mode, cover corner rounding, 90%–130% interface scale),
+  reading languages, NSFW visibility, reader mode, fit width, library sort, download
+  concurrency/connections, translation languages and keyboard bindings.
 - History, downloaded chapters screen, batch download confirmation and many UI refinements.
 
 ## Requirements
@@ -41,7 +73,8 @@ extension workflow, written in Rust with egui/eframe.
 
 **Windows x64**
 1. Download `mihon-rs-windows-x64-<version>.zip` from GitHub Releases.
-2. Extract the **whole** archive to a folder (keep `mihon-rs.exe` and `bridge/` together).
+2. Extract the **whole** archive to a folder (keep `mihon-rs.exe`, `bridge/`, `models/`, the DLLs
+   next to the exe and `library/` together).
 3. Run `run.cmd` (or `mihon-rs.exe`).
 4. If Windows SmartScreen warns about the unsigned executable, choose **More info → Run anyway**.
 
@@ -74,8 +107,10 @@ library/
 ### Data location
 
 User data is stored in `%LOCALAPPDATA%\mihon-rs` on Windows and in `~/.local/share/mihon-rs` (or
-`$XDG_DATA_HOME/mihon-rs`) on Linux: settings, library records, progress, downloaded chapters, icons and
-cached thumbnails. Delete that folder to reset the app. Never publish this folder.
+`$XDG_DATA_HOME/mihon-rs`) on Linux: settings, library records, progress, icons and cached
+thumbnails. Downloaded chapters are stored in the active downloads folder (default
+`%LOCALAPPDATA%\mihon-rs\downloads`, changeable in Settings → Downloads). Delete the user data
+folder to reset the app. Never publish this folder.
 
 ## Build from source
 
@@ -86,6 +121,12 @@ the `bridge` runtime directory (`bridge/jre`, `bridge/classes`, `bridge/libs`,
 archives; large runtime files are intentionally excluded from Git. On Linux use `bridge/build_bridge.sh`
 and `bridge/build_suwayomi.sh`; on Windows use `bridge\build_bridge.cmd` and
 `bridge\build_suwayomi.cmd`. See `KURULUM.en.md` and `packaging/linux-release.yml` for Linux details.
+
+For the Windows-only translation feature, `package_release.ps1` also requires the local
+`models/` folder (`detection`, `inpainting`, `ocr` ONNX models and dictionaries) and
+`translate-runtime/` DLLs (`DirectML.dll`, `dxcompiler.dll`, `dxil.dll`, `webgpu_dawn.dll`);
+they are excluded from Git and copied next to the executable into the release ZIP. The Linux
+archive does not include translation models/DLLs.
 
 ```powershell
 cargo build --release
@@ -101,7 +142,7 @@ Tests:
 Release packaging (creates ZIP + SHA-256 in `dist/`):
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\package_release.ps1 -Version 0.2.1
+powershell -ExecutionPolicy Bypass -File .\package_release.ps1 -Version 0.3.0
 ```
 
 ## Documentation

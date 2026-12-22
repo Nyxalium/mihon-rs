@@ -419,6 +419,8 @@ impl ChapterList {
 
 impl ReaderApp {
     pub(in crate::gui) fn desktop_details(&mut self, ui: &mut Ui, ctx: &Context, idx: usize) {
+        #[cfg(windows)]
+        self.ensure_manga_chapter_translations(idx);
         let p = self.pal();
         let cover = self.cover_texture(ctx, idx);
         let manga = &self.mangas[idx];
@@ -604,6 +606,10 @@ impl ReaderApp {
             scroll.show_rows(&mut ui, ROW_HEIGHT, ids.len(), |ui, range| {
                 for &i in &ids[range] {
                     let chapter = &chapters[i];
+                    #[cfg(windows)]
+                    let translation = self.chapter_translation_info_for(manga, chapter);
+                    #[cfg(not(windows))]
+                    let translation = None;
                     let (open, action) = chapter_row(
                         ui,
                         &p,
@@ -612,6 +618,7 @@ impl ReaderApp {
                         self.loading_pages == Some((idx, i)),
                         i,
                         self.chapter_download_state(manga, chapter),
+                        translation,
                     );
                     if choosing_order {
                         continue;
@@ -619,6 +626,10 @@ impl ReaderApp {
                     match action {
                         Some(ChapterRowAction::Download) => actions.download = Some(i),
                         Some(ChapterRowAction::Delete) => actions.delete = Some(i),
+                        Some(ChapterRowAction::Translate) => actions.translate = Some(i),
+                        Some(ChapterRowAction::DeleteTranslation) => {
+                            actions.delete_translation = Some(i)
+                        }
                         None => {}
                     }
                     if open {
@@ -651,6 +662,7 @@ pub(in crate::gui) fn chapter_content(
     entry: Option<&ProgressEntry>,
     loading: bool,
     download: Option<DownloadUiState>,
+    translation: Option<ChapterTranslationInfo>,
     response: &egui::Response,
 ) {
     let pen = ui.painter();
@@ -685,6 +697,29 @@ pub(in crate::gui) fn chapter_content(
             label(tr("İndiriliyor", "Downloading"), p.primary)
         }
         _ => {}
+    }
+    if let Some(info) = translation.filter(|info| {
+        info.total > 0 && (info.translated > 0 || info.active || info.failed > 0)
+    }) {
+        let text = if info.failed > 0 {
+            crate::trf!(
+                "{}/{} çevrildi · {} kaldı · {} hata",
+                "{}/{} translated · {} left · {} failed",
+                info.translated,
+                info.total,
+                info.remaining(),
+                info.failed
+            )
+        } else {
+            crate::trf!(
+                "{}/{} çevrildi · {} kaldı",
+                "{}/{} translated · {} left",
+                info.translated,
+                info.total,
+                info.remaining()
+            )
+        };
+        label(&text, p.on_surface_variant);
     }
     if loading {
         label(tr("Yükleniyor…", "Loading…"), p.primary)

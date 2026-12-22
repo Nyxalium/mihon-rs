@@ -10,4 +10,6 @@ pub mod i18n;
 pub mod local;
 pub mod script;
 pub mod settings;
+#[cfg(windows)]
+pub mod translation;
 pub mod ui_theme;

@@ -406,6 +406,10 @@ pub struct AppSettings {
     pub show_nsfw: bool,
     /// Reader mode last chosen in the reader toolbar.
     pub reader_mode: ReaderModeSetting,
+    /// Translation source language code for downloaded chapters (Windows only).
+    pub translation_source: String,
+    /// Translation target language code for downloaded chapters (Windows only).
+    pub translation_target: String,
     /// Whether pages are fit to the available width/height.
     pub fit_width: bool,
     /// Library grid sort order.
@@ -437,6 +441,8 @@ impl Default for AppSettings {
             ui_scale_percent: DEFAULT_UI_SCALE_PERCENT,
             show_nsfw: true,
             reader_mode: ReaderModeSetting::Ltr,
+            translation_source: "ja".to_string(),
+            translation_target: "tr".to_string(),
             fit_width: false,
             library_sort: LibrarySortSetting::Alphabetical,
             library_sort_reversed: false,
@@ -560,6 +566,20 @@ impl AppSettings {
                 }
                 continue;
             }
+            if key == "translate_source" {
+                let value = value.trim();
+                if !value.is_empty() && value.len() <= 16 && value.is_ascii() {
+                    settings.translation_source = value.to_string();
+                }
+                continue;
+            }
+            if key == "translate_target" {
+                let value = value.trim();
+                if !value.is_empty() && value.len() <= 16 && value.is_ascii() {
+                    settings.translation_target = value.to_string();
+                }
+                continue;
+            }
             if key == "fit_width" {
                 if let Some(fit) = parse_bool_setting(value) {
                     settings.fit_width = fit;
@@ -641,6 +661,8 @@ impl AppSettings {
             if self.show_nsfw { 1 } else { 0 }
         ));
         out.push_str(&format!("reader_mode={}\n", self.reader_mode.code()));
+        out.push_str(&format!("translate_source={}\n", self.translation_source));
+        out.push_str(&format!("translate_target={}\n", self.translation_target));
         out.push_str(&format!(
             "fit_width={}\n",
             if self.fit_width { 1 } else { 0 }
@@ -731,6 +753,8 @@ mod tests {
         settings.ui_scale_percent = 115;
         settings.show_nsfw = false;
         settings.reader_mode = ReaderModeSetting::Webtoon;
+        settings.translation_source = "en".to_string();
+        settings.translation_target = "tr".to_string();
         settings.fit_width = true;
         settings.library_sort = LibrarySortSetting::Recent;
         settings.download_connections = 16;
@@ -794,6 +818,8 @@ mod tests {
         assert!(!loaded.dark_theme);
         assert!(!loaded.show_nsfw);
         assert_eq!(loaded.reader_mode, ReaderModeSetting::Webtoon);
+        assert_eq!(loaded.translation_source, "en");
+        assert_eq!(loaded.translation_target, "tr");
         assert!(loaded.fit_width);
         assert_eq!(loaded.library_sort, LibrarySortSetting::Recent);
         let prefs = AppSettings::from_text(

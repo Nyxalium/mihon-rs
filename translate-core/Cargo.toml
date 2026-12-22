@@ -1,0 +1,24 @@
+[package]
+name = "comic-translate-core"
+version = "0.2.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Embedded comic/manga/webtoon translation core (ONNX detection, OCR, translation, inpainting, rendering)"
+
+[features]
+default = ["dml"]
+# Windows DirectML GPU inference (falls back to CPU).
+dml = ["ort/directml"]
+# Cross-vendor GPU inference (ONNX Runtime WebGPU EP).
+gpu = ["ort/webgpu"]
+# NVIDIA CUDA inference (requires CUDA/cuDNN runtime DLLs).
+cuda = ["ort/cuda"]
+
+[dependencies]
+ort = { version = "=2.0.0-rc.10", features = ["download-binaries"] }
+ndarray = "0.16"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "gif", "tiff"] }
+imageproc = "0.25"
+ab_glyph = "0.2"
+serde_json = "1"
+ureq = { version = "2", default-features = false, features = ["json", "native-tls", "tls", "gzip"] }

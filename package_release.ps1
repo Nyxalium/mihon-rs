@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "0.2.1",
+    [string]$Version = "0.3.0",
     [switch]$SkipBuild
 )
 
@@ -32,6 +32,13 @@ Require-Path "bridge\classes" "dir" | Out-Null
 Require-Path "bridge\libs" "dir" | Out-Null
 Require-Path "bridge\suwayomi-classes" "dir" | Out-Null
 Require-Path "bridge\suwayomi-overlay-classes" "dir" | Out-Null
+Require-Path "models\detection\detector-v4-s_int8.onnx" "file" | Out-Null
+Require-Path "models\inpainting\aot.onnx" "file" | Out-Null
+Require-Path "models\ocr" "dir" | Out-Null
+Require-Path "translate-runtime\DirectML.dll" "file" | Out-Null
+Require-Path "translate-runtime\dxcompiler.dll" "file" | Out-Null
+Require-Path "translate-runtime\dxil.dll" "file" | Out-Null
+Require-Path "translate-runtime\webgpu_dawn.dll" "file" | Out-Null
 
 $env:PATH = (Join-Path $env:USERPROFILE ".cargo\bin") + ";" + $env:PATH
 $mingw = Join-Path $env:LOCALAPPDATA "mihon-rs-tools\mingw64\bin"
@@ -68,6 +75,10 @@ New-Item -ItemType Directory -Path (Join-Path $stage "bridge") | Out-Null
 Write-Host "Copying files..."
 Copy-Item -LiteralPath $builtExe -Destination (Join-Path $stage "mihon-rs.exe")
 Copy-Item -LiteralPath (Join-Path $root "run.cmd") -Destination $stage
+Copy-Item -LiteralPath (Join-Path $root "models") -Destination (Join-Path $stage "models") -Recurse
+Get-ChildItem -LiteralPath (Join-Path $root "translate-runtime") -Filter "*.dll" -File | ForEach-Object {
+    Copy-Item -LiteralPath $_.FullName -Destination $stage
+}
 foreach ($doc in @("README.md", "README.en.md", "RELEASE_NOTES.md", "KURULUM.md", "KURULUM.en.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "PAYLASIM.md")) {
     $docPath = Join-Path $root $doc
     if (Test-Path $docPath) { Copy-Item -LiteralPath $docPath -Destination $stage }
