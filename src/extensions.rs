@@ -59,6 +59,19 @@ pub struct AvailableExtension {
     pub store_name: String,
 }
 
+impl AvailableExtension {
+    /// Repository entries can group several language-specific sources under "all".
+    pub fn languages(&self) -> impl Iterator<Item = &str> {
+        self.sources.iter().map(|source| source.lang.trim())
+            .filter(|lang| !lang.is_empty())
+            .chain(self.sources.is_empty().then_some(self.lang.trim()))
+    }
+
+    pub fn supports_language(&self, code: &str) -> bool {
+        self.languages().any(|lang| lang.eq_ignore_ascii_case(code))
+    }
+}
+
 /// Port of the domain `ExtensionStore`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtensionStore {
@@ -836,6 +849,9 @@ mod tests {
         assert_eq!(first.version_code, 106001);
         assert_eq!(first.version_name, "1.6.1");
         assert_eq!(first.lang, "all");
+        assert!(first.supports_language("en"));
+        assert!(first.supports_language("ES"));
+        assert!(!first.supports_language("tr"));
         assert_eq!(first.content_warning, ContentWarning::Mixed);
         assert_eq!(first.sources.len(), 2);
         assert_eq!(first.sources[1].id, 2311891545723109443);

@@ -25,7 +25,7 @@ impl CatalogRow {
         catalogs: &HashMap<String, Vec<AvailableExtension>>,
         installed: &[InstalledExtension],
         filter: &str,
-        lang: &str,
+        selected: &[String],
         show_nsfw: bool,
     ) -> Vec<Self> {
         let filter = filter.to_lowercase();
@@ -49,7 +49,11 @@ impl CatalogRow {
                 if !show_nsfw && extension.content_warning.is_nsfw() {
                     continue;
                 }
-                if !lang.is_empty() && !extension.lang.trim().eq_ignore_ascii_case(lang) {
+                if !selected.is_empty()
+                    && !selected
+                        .iter()
+                        .any(|lang| extension.supports_language(lang))
+                {
                     continue;
                 }
                 if !filter.is_empty()
@@ -78,14 +82,23 @@ impl CatalogRow {
                 name: extension.name.clone(),
                 version_name: extension.version_name.clone(),
                 version_code: extension.version_code,
-                summary: crate::trf!(
-                    "{}  •  {}  •  {} kaynak  •  {}",
-                    "{}  •  {}  •  {} sources  •  {}",
-                    extension.lang,
-                    extension.store_name,
-                    extension.sources.len(),
-                    extension.content_warning.label()
-                ),
+                summary: {
+                    let languages = if selected.is_empty() {
+                        language_display_name(&extension.lang)
+                    } else {
+                        selected
+                            .iter()
+                            .filter(|lang| extension.supports_language(lang))
+                            .map(|lang| language_badge(lang))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    };
+                    format!(
+                        "{languages}  •  {}  •  {}",
+                        extension.store_name,
+                        extension.content_warning.label()
+                    )
+                },
                 icon_url: extension
                     .icon_url
                     .as_deref()
@@ -149,7 +162,7 @@ mod tests {
         let (repos, catalogs) = catalogs();
 
         for repos in [repos.clone(), [repos[1].clone(), repos[0].clone()]] {
-            let rows = CatalogRow::collect(&repos, &catalogs, &[], "", "en", false);
+            let rows = CatalogRow::collect(&repos, &catalogs, &[], "", &["en".into()], false);
             assert_eq!(rows.len(), 1);
             assert_eq!(rows[0].version_code, 2);
             assert_eq!(
