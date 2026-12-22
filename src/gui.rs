@@ -5335,29 +5335,40 @@ impl ReaderApp {
 
     // ==================================================================== Library
 
+    fn save_library_sort(&mut self) {
+        self.settings.library_sort = match self.library_sort {
+            LibrarySort::Alphabetical => settings::LibrarySortSetting::Alphabetical,
+            LibrarySort::Chapters => settings::LibrarySortSetting::Chapters,
+            LibrarySort::Recent => settings::LibrarySortSetting::Recent,
+        };
+        self.settings.save();
+    }
+
     fn library_screen(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let pal = self.pal();
         let mut toggle_search = false;
         let mut cycle_sort = false;
         let mut refresh = false;
         let mut open_picker: Option<LocalPickerMode> = None;
-        screen_top_bar(ui, &pal, crate::i18n::t("Kütüphane"), false, |ui| {
-            if ui_theme::icon_button(ui, &pal, Icon::Plus, crate::i18n::t("Yerel dosya ekle")).clicked() {
-                open_picker = Some(LocalPickerMode::File);
-            }
-            if ui_theme::icon_button(ui, &pal, Icon::Folder, crate::i18n::t("Klasör ekle")).clicked() {
-                open_picker = Some(LocalPickerMode::Folder);
-            }
-            if ui_theme::icon_button(ui, &pal, Icon::Refresh, crate::i18n::t("Kitaplığı yenile")).clicked() {
-                refresh = true;
-            }
-            if ui_theme::icon_button(ui, &pal, Icon::Sort, crate::i18n::t("Sıralamayı değiştir")).clicked() {
-                cycle_sort = true;
-            }
-            if ui_theme::icon_button(ui, &pal, Icon::Search, crate::i18n::t("Ara")).clicked() {
-                toggle_search = true;
-            }
-        });
+        if !pal.desktop {
+            screen_top_bar(ui, &pal, crate::i18n::t("Kütüphane"), false, |ui| {
+                if ui_theme::icon_button(ui, &pal, Icon::Plus, crate::i18n::t("Yerel dosya ekle")).clicked() {
+                    open_picker = Some(LocalPickerMode::File);
+                }
+                if ui_theme::icon_button(ui, &pal, Icon::Folder, crate::i18n::t("Klasör ekle")).clicked() {
+                    open_picker = Some(LocalPickerMode::Folder);
+                }
+                if ui_theme::icon_button(ui, &pal, Icon::Refresh, crate::i18n::t("Kitaplığı yenile")).clicked() {
+                    refresh = true;
+                }
+                if ui_theme::icon_button(ui, &pal, Icon::Sort, crate::i18n::t("Sıralamayı değiştir")).clicked() {
+                    cycle_sort = true;
+                }
+                if ui_theme::icon_button(ui, &pal, Icon::Search, crate::i18n::t("Ara")).clicked() {
+                    toggle_search = true;
+                }
+            });
+        }
         if let Some(mode) = open_picker {
             self.open_local_picker(mode);
         }
@@ -5371,12 +5382,7 @@ impl ReaderApp {
                 LibrarySort::Chapters => LibrarySort::Recent,
                 LibrarySort::Recent => LibrarySort::Alphabetical,
             };
-            self.settings.library_sort = match self.library_sort {
-                LibrarySort::Alphabetical => settings::LibrarySortSetting::Alphabetical,
-                LibrarySort::Chapters => settings::LibrarySortSetting::Chapters,
-                LibrarySort::Recent => settings::LibrarySortSetting::Recent,
-            };
-            self.settings.save();
+            self.save_library_sort();
         }
         if toggle_search {
             self.library_search_open = !self.library_search_open;
@@ -5384,7 +5390,10 @@ impl ReaderApp {
                 self.filter.clear();
             }
         }
-        if self.library_search_open {
+        let mut reset_scroll = false;
+        if pal.desktop {
+            reset_scroll = self.desktop_library_header(ui, ctx, &pal);
+        } else if self.library_search_open {
             ui.add_space(2.0);
             ui.horizontal(|ui| {
                 ui.add_space(16.0);
@@ -5403,53 +5412,61 @@ impl ReaderApp {
             LibrarySort::Chapters => crate::i18n::t("Bölüm sayısı"),
             LibrarySort::Recent => crate::i18n::t("Son okunan"),
         };
-        let filter = self.filter.to_lowercase();
-        let mut indices: Vec<usize> = self
-            .mangas
-            .iter()
-            .enumerate()
+        let filter = self.filter.trim().to_lowercase();
+        let mut indices: Vec<usize> = self.mangas.iter().enumerate()
             .filter(|(_, manga)| self.manga_in_library(manga))
-            .filter(|(_, manga)| filter.is_empty() || manga.name.to_lowercase().contains(&filter))
+            .filter(|(_, manga)| filter.is_empty() || manga.name.to_lowercase().contains(&filter)
+                || (pal.desktop && manga.author.to_lowercase().contains(&filter)))
             .map(|(index, _)| index)
             .collect();
+        let activity = pal.desktop.then(|| self.filter_library(&mut indices));
+        let reverse = pal.desktop && self.settings.library_sort_reversed;
         match self.library_sort {
             LibrarySort::Alphabetical => {
                 indices.sort_by_cached_key(|&i| self.mangas[i].name.to_lowercase());
+                if reverse { indices.reverse(); }
             }
             LibrarySort::Chapters => {
                 indices.sort_by_cached_key(|&i| {
                     let manga = &self.mangas[i];
-                    (std::cmp::Reverse(manga.chapter_count), manga.name.to_lowercase())
+                    let count = if reverse { manga.chapter_count } else { usize::MAX - manga.chapter_count };
+                    (count, manga.name.to_lowercase())
                 });
             }
             LibrarySort::Recent => {
-                let latest = self.progress.latest_for_titles(
+                let last_read = activity.is_none().then(|| self.progress.latest_for_titles(
                     indices.iter().map(|&i| self.mangas[i].name.as_str()),
-                );
+                ));
                 indices.sort_by_cached_key(|&i| {
                     let name = self.mangas[i].name.as_str();
-                    (std::cmp::Reverse(latest[name]), name.to_lowercase())
+                    let at = match &last_read {
+                        Some(times) => times[name],
+                        None => activity.as_ref().and_then(|a| a.get(&i)).map_or(0, |(_, e)| e.at),
+                    };
+                    (at == 0, if reverse { at } else { u64::MAX - at }, name.to_lowercase())
                 });
             }
         }
-        ui.horizontal(|ui| {
-            ui.add_space(18.0);
-            let count_text = if indices.is_empty() {
-                crate::i18n::t("Kitaplık").to_string()
-            } else {
-                format!("{} manga", indices.len())
-            };
-            ui.label(
-                egui::RichText::new(count_text)
-                    .font(ui_theme::font_regular(12.5))
-                    .color(pal.on_surface_variant),
-            );
-            ui.label(
-                egui::RichText::new(crate::trf!("• Sırala: {sort_label}", "• Sort: {sort_label}"))
-                    .font(ui_theme::font_regular(12.5))
-                    .color(pal.on_surface_variant),
-            );
-        });
+        if !pal.desktop {
+            ui.horizontal(|ui| {
+                ui.add_space(18.0);
+                let count_text = if indices.is_empty() {
+                    crate::i18n::t("Kitaplık").to_string()
+                } else {
+                    format!("{} manga", indices.len())
+                };
+                ui.label(
+                    egui::RichText::new(count_text)
+                        .font(ui_theme::font_regular(12.5))
+                        .color(pal.on_surface_variant),
+                );
+                ui.label(
+                    egui::RichText::new(crate::trf!("• Sırala: {sort_label}", "• Sort: {sort_label}"))
+                        .font(ui_theme::font_regular(12.5))
+                        .color(pal.on_surface_variant),
+                );
+            });
+        }
         if let Some(error) = &self.library_error {
             ui.horizontal(|ui| {
                 ui.add_space(18.0);
@@ -5465,16 +5482,20 @@ impl ReaderApp {
         }
         ui.add_space(4.0);
         if indices.is_empty() {
-            if !filter.is_empty() {
-                ui_theme::empty_state(
+            if pal.desktop && self.library_restricted() {
+                self.empty_shelf(ui, &pal);
+            } else if !filter.is_empty() {
+                self.empty_state(
                     ui,
                     &pal,
                     Icon::Search,
                     crate::i18n::t("Sonuç bulunamadı"),
                     crate::i18n::t("Farklı bir arama deneyin."),
                 );
+            } else if pal.desktop {
+                self.empty_library(ui, ctx, &pal);
             } else {
-                ui_theme::empty_state(
+                self.empty_state(
                     ui,
                     &pal,
                     Icon::MenuBook,
@@ -5515,14 +5536,20 @@ impl ReaderApp {
             return;
         }
         let mut open_request = None;
-        egui::ScrollArea::vertical()
+        let mut scroll = egui::ScrollArea::vertical()
             .id_salt("library_grid_scroll")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.add_space(6.0);
-                open_request = self.manga_grid(ui, ctx, &pal, &indices);
-                ui.add_space(18.0);
-            });
+            .auto_shrink([false, false]);
+        if reset_scroll {
+            scroll = scroll.vertical_scroll_offset(0.);
+        }
+        scroll.show(ui, |ui| {
+            ui.add_space(6.0);
+            open_request = match &activity {
+                Some(latest) => self.desktop_grid(ui, ctx, &pal, desktop::Shelf::Library(&indices, latest)),
+                None => self.manga_grid(ui, ctx, &pal, &indices),
+            };
+            ui.add_space(18.0);
+        });
         if let Some(index) = open_request {
             self.open_manga(ctx, index);
         }
@@ -7202,6 +7229,10 @@ impl ReaderApp {
         let title = display_source_name(&source.name);
         let is_apk = matches!(source.kind, OnlineSourceKind::Apk { .. });
         let mut reload_view = false;
+        if pal.desktop {
+            self.desktop_source(ui, ctx, &pal, &title);
+            return;
+        }
         let back = screen_top_bar(ui, &pal, &title, true, |ui| {
             if ui_theme::icon_button(ui, &pal, Icon::Refresh, crate::i18n::t("Yenile")).clicked() {
                 reload_view = true;
@@ -7555,6 +7586,9 @@ impl ReaderApp {
         results: &[SearchResult],
         source_idx: usize,
     ) -> Option<usize> {
+        if pal.desktop {
+            return self.desktop_grid(ui, ctx, pal, desktop::Shelf::Catalog(results, source_idx));
+        }
         let avail_w = ui.available_width().max(120.0);
         let side_pad = 16.0;
         let spacing = 14.0;

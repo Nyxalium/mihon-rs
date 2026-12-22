@@ -172,7 +172,30 @@ fn appearance(ui: &mut Ui, p: &Palette, s: &mut AppSettings) {
         &mut s.reduce_motion,
         true,
     );
+    ui.add_enabled_ui(!s.reduce_motion, |ui| {
+        switch(
+            ui,
+            p,
+            tr(
+                "Okumaya devam et bölümünü otomatik döndür",
+                "Auto-rotate Continue reading",
+            ),
+            &mut s.auto_rotate_continue,
+            s.reduce_motion,
+        );
+    });
     section(ui, p, tr("Kapaklar", "Covers"));
+    row(ui, p, tr("Boyut", "Size"), |ui| {
+        choices(
+            ui,
+            p,
+            &mut s.compact_covers,
+            &[
+                (false, tr("Standart", "Standard")),
+                (true, tr("Küçük", "Compact")),
+            ],
+        )
+    });
     row(ui, p, tr("Köşeler", "Corners"), |ui| {
         choices(
             ui,
@@ -181,6 +204,16 @@ fn appearance(ui: &mut Ui, p: &Palette, s: &mut AppSettings) {
             &CoverCorners::ALL.map(|v| (v, v.label())),
         )
     });
+    switch(
+        ui,
+        p,
+        tr(
+            "Standart boyutta yazarları göster",
+            "Show authors on standard covers",
+        ),
+        &mut s.show_authors,
+        s.reduce_motion,
+    );
     ui.add_space(14.);
     if m3_button(
         ui,

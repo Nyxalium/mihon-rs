@@ -4,6 +4,8 @@ use egui::{vec2, Align, Align2, Color32, Context, Layout, Rect, RichText, Scroll
 use ui_theme::{font_bold, font_medium, font_regular, icon_button, m3_button, paint_icon};
 
 mod catalog;
+mod continuation;
+mod library;
 mod empty;
 mod history;
 mod options;
@@ -12,7 +14,9 @@ mod preferences;
 #[derive(Default)]
 pub(super) struct Desktop {
     pub preferences: usize,
+    library: library::LibraryView,
     focus_files: Option<f64>,
+    carousel: continuation::Carousel,
     language_open: bool,
     route: Option<Route>,
     changed_at: f64,
@@ -83,6 +87,12 @@ fn colors(settings: &AppSettings, dark: bool) -> Palette {
 }
 
 // Change paint only: the header, scroll origin, and pointer targets never move.
+impl Desktop {
+    pub(super) fn reset_continue(&mut self) {
+        self.carousel = continuation::Carousel::default();
+    }
+}
+
 fn fade(ui: &mut Ui, started: f64, reduce: bool) {
     if reduce {
         return;
@@ -499,5 +509,40 @@ impl ReaderApp {
             self.desktop.changed_at = now;
         }
         fade(ui, self.desktop.changed_at, self.settings.reduce_motion);
+    }
+}
+
+pub(super) enum Shelf<'a> {
+    Library(&'a [usize], &'a HashMap<usize, (String, ProgressEntry)>),
+    Catalog(&'a [SearchResult], usize),
+}
+
+impl ReaderApp {
+    pub(super) fn empty_library(&mut self, ui: &mut Ui, ctx: &Context, p: &Palette) {
+        self.empty_state(
+            ui,
+            p,
+            Icon::MenuBook,
+            crate::i18n::t("Kitaplığınız boş"),
+            tr(
+                "Bir kaynaktan seri ekleyin veya dosyaları buraya sürükleyin.",
+                "Save a series from a source or drop local files here.",
+            ),
+        );
+        ui.vertical_centered(|ui| {
+            ui.add_space(14.);
+            if m3_button(
+                ui,
+                p,
+                ButtonKind::Filled,
+                tr("Kaynaklara göz at", "Browse sources"),
+                Some(Icon::Explore),
+                true,
+            )
+            .clicked()
+            {
+                self.navigate(ctx, Tab::Browse, MorePage::Root, None);
+            }
+        });
     }
 }
