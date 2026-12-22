@@ -888,6 +888,8 @@ enum BrowseView {
     Search,
 }
 
+mod feeds;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SuggestKind {
     Popular,
@@ -1196,12 +1198,7 @@ struct ReaderApp {
     global_error: Option<String>,
     browse_view: BrowseView,
     suggest_kind: SuggestKind,
-    suggest_results: Vec<SearchResult>,
-    suggest_loading: bool,
-    suggest_error: Option<String>,
-    suggest_page: usize,
-    suggest_has_more: bool,
-    suggest_gen: u64,
+    feeds: feeds::Feeds,
     reading_mode: ReadingMode,
     webtoon_textures: HashMap<usize, (egui::TextureHandle, [usize; 2])>,
     webtoon_sizes: HashMap<usize, [usize; 2]>,
@@ -1300,11 +1297,6 @@ impl ReaderApp {
                 }
             }
         }
-        let mut repo_loading = HashSet::new();
-        for repo in &repos {
-            repo_loading.insert(repo.index_url.clone());
-            spawn_fetch_extensions(&cc.egui_ctx, &ext_tx, repo);
-        }
         let mut app = Self {
             library,
             local_paths,
@@ -1353,7 +1345,7 @@ impl ReaderApp {
             repos,
             catalogs: HashMap::new(),
             repo_errors: HashMap::new(),
-            repo_loading,
+            repo_loading: HashSet::new(),
             installed,
             installing: HashSet::new(),
             new_repo_url: String::new(),
@@ -1387,12 +1379,7 @@ impl ReaderApp {
             global_error: None,
             browse_view: BrowseView::Popular,
             suggest_kind: SuggestKind::Popular,
-            suggest_results: Vec::new(),
-            suggest_loading: false,
-            suggest_error: None,
-            suggest_page: 0,
-            suggest_has_more: false,
-            suggest_gen: 0,
+            feeds: feeds::Feeds::default(),
             reading_mode: saved_mode,
             webtoon_textures: HashMap::new(),
             webtoon_sizes: HashMap::new(),
@@ -2053,7 +2040,7 @@ impl ReaderApp {
                                     item.thumbnail = url.clone();
                                 }
                             }
-                            for item in &mut self.suggest_results {
+                            for item in &mut self.feeds.list(self.suggest_kind).items {
                                 if item.url == manga_url && item.thumbnail.trim().is_empty() {
                                     item.thumbnail = url.clone();
                                 }
@@ -2114,65 +2101,8 @@ impl ReaderApp {
                     page,
                     result,
                 } => {
-                    if generation != self.suggest_gen {
-                        continue;
-                    }
-                    let current_source = self
-                        .online_source
-                        .and_then(|idx| self.online_sources.get(idx));
-                    if current_source.map(|source| source.id.clone()).as_deref()
-                        != Some(source_id.as_str())
-                    {
-                        continue;
-                    }
-                    let script_source = current_source
-                        .is_some_and(|source| matches!(source.kind, OnlineSourceKind::Script(_)));
-                    self.suggest_loading = false;
-                    self.suggest_kind = kind;
-                    if self.browse_view != BrowseView::Search {
-                        self.browse_view = match kind {
-                            SuggestKind::Popular => BrowseView::Popular,
-                            SuggestKind::Latest => BrowseView::Latest,
-                        };
-                    }
-                    match result {
-                        Ok(items) => {
-                            let received = items.len();
-                            if page <= 1 {
-                                self.suggest_results = items;
-                                self.suggest_page = 1;
-                                // Native scripts only expose a single search page.
-                                self.suggest_has_more = received > 0 && !script_source;
-                            } else {
-                                let mut added = 0;
-                                for item in items {
-                                    if !self
-                                        .suggest_results
-                                        .iter()
-                                        .any(|known| known.url == item.url)
-                                    {
-                                        self.suggest_results.push(item);
-                                        added += 1;
-                                    }
-                                }
-                                self.suggest_page = page;
-                                // Sources that ignore the page parameter return the same page
-                                // again; stop instead of duplicating them forever.
-                                self.suggest_has_more = received > 0 && added > 0;
-                            }
-                            self.suggest_error = None;
-                        }
-                        Err(error) => {
-                            if page <= 1 {
-                                self.suggest_results.clear();
-                                self.suggest_page = 0;
-                            } else {
-                                self.suggest_page = page.saturating_sub(1);
-                            }
-                            self.suggest_has_more = false;
-                            self.suggest_error = Some(error);
-                        }
-                    }
+                    let script = source_id.starts_with("script:");
+                    self.feeds.complete(kind, generation, page, script, result, std::time::Instant::now());
                 }
                 ExtMsg::GlobalSourceDone {
                     generation,
@@ -3805,9 +3735,6 @@ impl ReaderApp {
         self.browse_view = BrowseView::Search;
         self.online_search_gen += 1;
         let generation = self.online_search_gen;
-        // Any suggestion request that is still running is now stale.
-        self.suggest_gen += 1;
-        self.suggest_loading = false;
         if query.is_empty() {
             self.online_searching = false;
             self.online_results.clear();
@@ -3827,15 +3754,13 @@ impl ReaderApp {
     }
 
     fn start_suggestions(&mut self, ctx: &egui::Context, kind: SuggestKind, page: usize) {
-        let Some(source_idx) = self.online_source else {
+        self.request_suggestions(ctx, kind, page, false);
+    }
+
+    fn request_suggestions(&mut self, ctx: &egui::Context, kind: SuggestKind, page: usize, refresh: bool) {
+        let Some(source) = self.online_source.and_then(|i| self.online_sources.get(i)) else {
             return;
         };
-        let Some(source) = self.online_sources.get(source_idx).cloned() else {
-            return;
-        };
-        self.suggest_gen += 1;
-        let generation = self.suggest_gen;
-        // A pending text search must not overwrite the view once the user goes back to a list.
         self.online_search_gen += 1;
         self.online_searching = false;
         self.suggest_kind = kind;
@@ -3843,13 +3768,10 @@ impl ReaderApp {
             SuggestKind::Popular => BrowseView::Popular,
             SuggestKind::Latest => BrowseView::Latest,
         };
-        self.suggest_loading = true;
-        self.suggest_error = None;
-        if page <= 1 {
-            self.suggest_results.clear();
-            self.suggest_has_more = true;
-            self.suggest_page = 1;
-        }
+        let Some(generation) = self.feeds.begin(&source.id, kind, page, refresh, std::time::Instant::now()) else {
+            return;
+        };
+        let source = source.clone();
         let tx = self.ext_tx.clone();
         let ctx2 = ctx.clone();
         thread::spawn(move || {
@@ -6976,24 +6898,23 @@ impl ReaderApp {
                 ui.add_space(14.0);
             });
         if let Some(idx) = clicked {
-            self.browse_lang_open = false;
-            self.global_active = false;
-            self.global_gen += 1;
-            self.global_searching = false;
-            self.online_source = Some(idx);
-            self.online_results.clear();
-            self.online_error = None;
-            self.online_searching = false;
-            self.online_query.clear();
-            self.online_search_gen += 1;
-            self.suggest_results.clear();
-            self.suggest_error = None;
-            self.suggest_loading = false;
-            self.suggest_page = 0;
-            self.suggest_has_more = false;
-            self.browse_view = BrowseView::Popular;
-            self.start_suggestions(ctx, SuggestKind::Popular, 1);
+            self.select_source(ctx, idx);
         }
+    }
+
+    fn select_source(&mut self, ctx: &egui::Context, idx: usize) {
+        self.browse_lang_open = false;
+        self.global_active = false;
+        self.global_gen += 1;
+        self.global_searching = false;
+        self.online_source = Some(idx);
+        self.online_results.clear();
+        self.online_error = None;
+        self.online_searching = false;
+        self.online_query.clear();
+        self.online_search_gen += 1;
+        self.browse_view = BrowseView::Popular;
+        self.start_suggestions(ctx, SuggestKind::Popular, 1);
     }
 
     fn start_global_search(&mut self, ctx: &egui::Context) {
@@ -7300,12 +7221,6 @@ impl ReaderApp {
             self.online_error = None;
             self.online_searching = false;
             self.online_search_gen += 1;
-            self.suggest_gen += 1;
-            self.suggest_loading = false;
-            self.suggest_results.clear();
-            self.suggest_error = None;
-            self.suggest_page = 0;
-            self.suggest_has_more = false;
             return;
         }
         if reload_view {
@@ -7313,8 +7228,8 @@ impl ReaderApp {
                 BrowseView::Search if !self.online_query.trim().is_empty() => {
                     self.start_online_search(ctx);
                 }
-                BrowseView::Latest => self.start_suggestions(ctx, SuggestKind::Latest, 1),
-                _ => self.start_suggestions(ctx, SuggestKind::Popular, 1),
+                BrowseView::Latest => self.request_suggestions(ctx, SuggestKind::Latest, 1, true),
+                _ => self.request_suggestions(ctx, SuggestKind::Popular, 1, true),
             }
         }
         ui.add_space(2.0);
@@ -7487,17 +7402,18 @@ impl ReaderApp {
         } else {
             crate::i18n::t("Önerilenler")
         };
-        let loading = self.suggest_loading;
-        let error = self.suggest_error.clone();
-        let has_more = self.suggest_has_more;
         let kind = self.suggest_kind;
-        let page = self.suggest_page;
+        let list = self.feeds.list(kind);
+        let loading = list.pending.is_some();
+        let error = list.error.clone();
+        let has_more = list.has_more;
+        let page = list.page;
         let scroll_id = match self.online_source.and_then(|idx| self.online_sources.get(idx)) {
             Some(source) => format!("sugg_scroll_{}_{}", source.id, is_latest),
             None => format!("sugg_scroll_none_{is_latest}"),
         };
         let mut retry = false;
-        if self.suggest_results.is_empty() {
+        if list.items.is_empty() {
             ui.add_space(16.0);
             if loading {
                 ui_theme::empty_state(
@@ -7549,11 +7465,11 @@ impl ReaderApp {
             }
             ui.add_space(16.0);
             if retry {
-                self.start_suggestions(ctx, kind, 1);
+                self.request_suggestions(ctx, kind, 1, true);
             }
             return;
         }
-        let results = std::mem::take(&mut self.suggest_results);
+        let results = std::mem::take(&mut list.items);
         let mut open_result: Option<SearchResult> = None;
         let mut load_more = false;
         egui::ScrollArea::vertical()
@@ -7619,7 +7535,7 @@ impl ReaderApp {
                 });
                 ui.add_space(24.0);
             });
-        self.suggest_results = results;
+        self.feeds.list(kind).items = results;
         if let Some(result) = open_result {
             self.open_online_manga(ctx, &result);
         }
@@ -7866,7 +7782,8 @@ impl ReaderApp {
             }
             return;
         }
-        if refresh {
+        // Installed sources load from disk. Only the extension manager needs repository indexes.
+        if refresh || (self.catalogs.is_empty() && self.repo_errors.is_empty() && self.repo_loading.is_empty()) {
             self.refresh_repos(ctx);
         }
         let total_w = ui.available_width();
