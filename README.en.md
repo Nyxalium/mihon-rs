@@ -106,6 +106,20 @@ library/
     Chapter 2.cbz           (ZIP/CBZ chapter)
 ```
 
+### Library backups
+
+Open **Settings → Files → Library backup** on Desktop or scroll to **Library backup** in
+Classic settings. Choose **Create backup** and select a folder. Keep the resulting
+`.mihon-backup` file private. It is an unencrypted ZIP containing online library entries,
+reading history, progress, settings and added local paths. Copy books and downloads
+separately and reinstall any required extensions on the destination device.
+
+Choose **Restore backup** to review the file before importing. Only open backups you trust.
+Existing titles and chapter positions take priority. The preview flags titles with conflicting
+sources and excludes them from the import. Replacing settings and adding local
+paths are separate, optional choices. If storage fails partway through, fix the error and
+open the same backup again to import the remaining records.
+
 ### Data location
 
 User data is stored in `%LOCALAPPDATA%\mihon-rs` on Windows and in `~/.local/share/mihon-rs` (or

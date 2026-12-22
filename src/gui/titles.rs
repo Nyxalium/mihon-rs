@@ -145,13 +145,13 @@ impl ReaderApp {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::gui::tests::test_source;
     use std::ops::{Deref, DerefMut};
 
     /// A ReaderApp whose library, settings and downloads live in a directory of its own.
-    struct TestApp {
+    pub(in crate::gui) struct TestApp {
         app: ReaderApp,
         ctx: egui::Context,
         dir: PathBuf,
@@ -178,7 +178,7 @@ mod tests {
     }
 
     impl TestApp {
-        fn new(tag: &str) -> Self {
+        pub(in crate::gui) fn new(tag: &str) -> Self {
             let dir =
                 std::env::temp_dir().join(format!("mihon-titles-{tag}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&dir);
@@ -213,7 +213,7 @@ mod tests {
             self.mangas.len() - 1
         }
 
-        fn save_online(&mut self, name: &str) {
+        pub(in crate::gui) fn save_online(&mut self, name: &str) {
             self.online_library.insert(
                 name.into(),
                 LibraryManga {

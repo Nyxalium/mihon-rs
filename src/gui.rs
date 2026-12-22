@@ -155,30 +155,32 @@ struct Progress {
     path: Option<PathBuf>,
 }
 
+fn progress_record(line: &str) -> Option<((String, String), ProgressEntry)> {
+    let parts: Vec<&str> = line.split('\t').collect();
+    if parts.len() < 5 {
+        return None;
+    }
+    Some((
+        if parts.get(5) == Some(&"encoded") {
+            (downloads::decode_name(parts[0]), downloads::decode_name(parts[1]))
+        } else {
+            (parts[0].to_string(), parts[1].to_string())
+        },
+        ProgressEntry {
+            page: parts[2].parse().ok()?,
+            total: parts[3].parse().ok()?,
+            at: parts[4].parse().ok()?,
+        },
+    ))
+}
+
 impl Progress {
     fn load() -> Self {
         Self::from_path(progress_path())
     }
 
     fn from_path(path: Option<PathBuf>) -> Self {
-        let lines = path.as_deref().map(|path| saved_file::read_lines(path, |line| {
-            let parts: Vec<&str> = line.split('\t').collect();
-            if parts.len() < 5 {
-                return None;
-            }
-            Some((
-                if parts.get(5) == Some(&"encoded") {
-                    (downloads::decode_name(parts[0]), downloads::decode_name(parts[1]))
-                } else {
-                    (parts[0].to_string(), parts[1].to_string())
-                },
-                ProgressEntry {
-                    page: parts[2].parse().ok()?,
-                    total: parts[3].parse().ok()?,
-                    at: parts[4].parse().ok()?,
-                },
-            ))
-        }));
+        let lines = path.as_deref().map(|path| saved_file::read_lines(path, progress_record));
         let entries = lines
             .into_iter()
             .flatten()
@@ -280,29 +282,29 @@ fn clean_tsv_field(value: &str) -> String {
     value.replace(['\t', '\n', '\r'], " ")
 }
 
+fn history_record(line: &str) -> Option<(String, HistoryManga)> {
+    let parts: Vec<&str> = line.split('\t').collect();
+    if parts.len() < 7 || parts[0].is_empty() {
+        return None;
+    }
+    Some((
+        parts[0].to_string(),
+        HistoryManga {
+            source_id: parts[1].to_string(),
+            online_url: parts[2].to_string(),
+            author: parts[3].to_string(),
+            thumbnail: parts[4].to_string(),
+            description: parts[5].to_string(),
+            source_label: parts[6].to_string(),
+        },
+    ))
+}
+
 fn load_history_meta() -> HashMap<String, HistoryManga> {
     let Some(path) = history_meta_path() else {
         return HashMap::new();
     };
-    saved_file::read_lines(&path, |line| {
-        let parts: Vec<&str> = line.split('\t').collect();
-        if parts.len() < 7 || parts[0].is_empty() {
-            return None;
-        }
-        Some((
-            parts[0].to_string(),
-            HistoryManga {
-                source_id: parts[1].to_string(),
-                online_url: parts[2].to_string(),
-                author: parts[3].to_string(),
-                thumbnail: parts[4].to_string(),
-                description: parts[5].to_string(),
-                source_label: parts[6].to_string(),
-            },
-        ))
-    })
-    .into_iter()
-    .collect()
+    saved_file::read_lines(&path, history_record).into_iter().collect()
 }
 
 fn save_history_meta(meta: &HashMap<String, HistoryManga>) {
@@ -354,40 +356,40 @@ fn hidden_local_path() -> Option<PathBuf> {
     progress_path().map(|path| path.with_file_name("library_hidden.tsv"))
 }
 
+fn library_record(line: &str) -> Option<(String, LibraryManga)> {
+    let parts: Vec<&str> = line.split('\t').collect();
+    if parts.len() < 8 || parts[0].is_empty() {
+        return None;
+    }
+    Some((
+        parts[0].to_string(),
+        LibraryManga {
+            source_id: parts[1].to_string(),
+            online_url: parts[2].to_string(),
+            author: parts[3].to_string(),
+            thumbnail: parts[4].to_string(),
+            description: parts[5].to_string(),
+            source_label: parts[6].to_string(),
+            chapter_count: parts[7].parse::<usize>().unwrap_or(0),
+            latest_chapter_seen: parts.get(8).copied().unwrap_or("").to_string(),
+            new_chapters: parts
+                .get(9)
+                .copied()
+                .unwrap_or("")
+                .split('\u{1f}')
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_string)
+                .collect(),
+        },
+    ))
+}
+
 fn load_online_library() -> HashMap<String, LibraryManga> {
     let Some(path) = online_library_path() else {
         return HashMap::new();
     };
-    saved_file::read_lines(&path, |line| {
-        let parts: Vec<&str> = line.split('\t').collect();
-        if parts.len() < 8 || parts[0].is_empty() {
-            return None;
-        }
-        Some((
-            parts[0].to_string(),
-            LibraryManga {
-                source_id: parts[1].to_string(),
-                online_url: parts[2].to_string(),
-                author: parts[3].to_string(),
-                thumbnail: parts[4].to_string(),
-                description: parts[5].to_string(),
-                source_label: parts[6].to_string(),
-                chapter_count: parts[7].parse::<usize>().unwrap_or(0),
-                latest_chapter_seen: parts.get(8).copied().unwrap_or("").to_string(),
-                new_chapters: parts
-                    .get(9)
-                    .copied()
-                    .unwrap_or("")
-                    .split('\u{1f}')
-                    .map(str::trim)
-                    .filter(|name| !name.is_empty())
-                    .map(str::to_string)
-                    .collect(),
-            },
-        ))
-    })
-    .into_iter()
-    .collect()
+    saved_file::read_lines(&path, library_record).into_iter().collect()
 }
 
 fn save_online_library(library: &HashMap<String, LibraryManga>) {
@@ -476,10 +478,7 @@ fn load_hidden_local() -> HashSet<String> {
         .collect()
 }
 
-fn save_hidden_local(hidden: &HashSet<String>) {
-    let Some(path) = hidden_local_path() else {
-        return;
-    };
+fn hidden_local_text(hidden: &HashSet<String>) -> String {
     let mut names: Vec<&String> = hidden.iter().collect();
     names.sort();
     let mut out = String::new();
@@ -487,6 +486,14 @@ fn save_hidden_local(hidden: &HashSet<String>) {
         out.push_str(&clean_tsv_field(name));
         out.push('\n');
     }
+    out
+}
+
+fn save_hidden_local(hidden: &HashSet<String>) {
+    let Some(path) = hidden_local_path() else {
+        return;
+    };
+    let out = hidden_local_text(hidden);
     if let Err(error) = storage::replace(&path, &out) {
         eprintln!("Cannot save {}: {error}", path.display());
     }
@@ -509,15 +516,20 @@ fn load_local_paths() -> Vec<PathBuf> {
     out
 }
 
-fn save_local_paths(paths: &[PathBuf]) {
-    let Some(path) = local_paths_file() else {
-        return;
-    };
+fn local_paths_text(paths: &[PathBuf]) -> String {
     let mut out = String::new();
     for path in paths {
         out.push_str(&path.to_string_lossy().replace(['\t', '\n', '\r'], " "));
         out.push('\n');
     }
+    out
+}
+
+fn save_local_paths(paths: &[PathBuf]) {
+    let Some(path) = local_paths_file() else {
+        return;
+    };
+    let out = local_paths_text(paths);
     if let Err(error) = storage::replace(&path, &out) {
         eprintln!("Cannot save {}: {error}", path.display());
     }
@@ -696,6 +708,7 @@ enum LocalPickerMode {
 }
 
 struct LocalPicker {
+    backup: bool,
     mode: LocalPickerMode,
     dir: PathBuf,
     selected: Option<PathBuf>,
@@ -718,6 +731,7 @@ impl LocalPicker {
             }
         };
         Self {
+            backup: false,
             mode,
             path_edit: dir.to_string_lossy().into_owned(),
             selected: (mode == LocalPickerMode::Folder).then(|| dir.clone()),
@@ -1170,6 +1184,7 @@ enum ExtMsg {
     },
 }
 
+mod backup;
 mod feeds;
 mod fullscreen;
 mod desktop;
@@ -1183,6 +1198,22 @@ mod webtoon;
 use pages::PageTexture;
 use packages::*;
 
+fn reading_mode(settings: &AppSettings) -> ReadingMode {
+    match settings.reader_mode {
+        settings::ReaderModeSetting::Ltr => ReadingMode::Ltr,
+        settings::ReaderModeSetting::Rtl => ReadingMode::Rtl,
+        settings::ReaderModeSetting::Webtoon => ReadingMode::Webtoon,
+    }
+}
+
+fn library_sort(settings: &AppSettings) -> LibrarySort {
+    match settings.library_sort {
+        settings::LibrarySortSetting::Alphabetical => LibrarySort::Alphabetical,
+        settings::LibrarySortSetting::Chapters => LibrarySort::Chapters,
+        settings::LibrarySortSetting::Recent => LibrarySort::Recent,
+    }
+}
+
 struct ReaderApp {
     desktop: desktop::Desktop,
     library: PathBuf,
@@ -1190,6 +1221,7 @@ struct ReaderApp {
     local_paths: Vec<PathBuf>,
     /// In-app file/folder picker for adding local manga.
     local_picker: Option<LocalPicker>,
+    backup: backup::Backup,
     mangas: Vec<MangaUi>,
     selected_manga: Option<usize>,
     selected_chapter: Option<usize>,
@@ -1360,16 +1392,8 @@ impl ReaderApp {
         ui_theme::set_cover_corner_scale(settings_loaded.cover_corners.scale());
         ctx
             .set_zoom_factor(settings_loaded.ui_scale_percent as f32 / 100.0);
-        let saved_mode = match settings_loaded.reader_mode {
-            settings::ReaderModeSetting::Ltr => ReadingMode::Ltr,
-            settings::ReaderModeSetting::Rtl => ReadingMode::Rtl,
-            settings::ReaderModeSetting::Webtoon => ReadingMode::Webtoon,
-        };
-        let saved_sort = match settings_loaded.library_sort {
-            settings::LibrarySortSetting::Alphabetical => LibrarySort::Alphabetical,
-            settings::LibrarySortSetting::Chapters => LibrarySort::Chapters,
-            settings::LibrarySortSetting::Recent => LibrarySort::Recent,
-        };
+        let saved_mode = reading_mode(&settings_loaded);
+        let saved_sort = library_sort(&settings_loaded);
         let palette = desktop::palette(&settings_loaded);
         ui_theme::apply_visuals(ctx, &palette);
 
@@ -1416,6 +1440,7 @@ impl ReaderApp {
             library,
             local_paths,
             local_picker: None,
+            backup: Default::default(),
             mangas: Vec::new(),
             selected_manga: None,
             selected_chapter: None,
@@ -3484,6 +3509,12 @@ impl ReaderApp {
         let mut select: Option<Option<PathBuf>> = None;
         let mut add_path: Option<PathBuf> = None;
         let mut new_mode: Option<LocalPickerMode> = None;
+        let backup = picker.backup;
+        let accepts = |path: &Path| if backup {
+            path.extension().is_some_and(|ext| ext == "mihon-backup")
+        } else {
+            local::is_supported_local_file(path)
+        };
         let mut go_requested = false;
 
         let mut dirs: Vec<(String, PathBuf)> = Vec::new();
@@ -3499,7 +3530,7 @@ impl ReaderApp {
                     let path = entry.path();
                     if path.is_dir() {
                         dirs.push((name, path));
-                    } else if path.is_file() && local::is_supported_local_file(&path) {
+                    } else if path.is_file() && accepts(&path) {
                         files.push((name, path));
                     }
                 }
@@ -3525,6 +3556,7 @@ impl ReaderApp {
         let max_h = (ctx.screen_rect().height() - 36.0).max(380.0);
         let list_h = (max_h - 450.0).clamp(100.0, 250.0);
         egui::Area::new(egui::Id::new("local_picker_card"))
+            .default_height(max_h)
             .order(egui::Order::Foreground)
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .show(ctx, |ui| {
@@ -3544,12 +3576,16 @@ impl ReaderApp {
                         egui::ScrollArea::vertical()
                             .id_salt("local_picker_scroll")
                             .max_height(max_h - 36.0)
-                            .auto_shrink([false, false])
+                            .auto_shrink([false, true])
                             .show(ui, |ui| {
                         ui.set_width(card_w - 58.0);
                         ui.horizontal(|ui| {
                             ui.label(
-                                egui::RichText::new(crate::i18n::t("Yerel manga ekle"))
+                                egui::RichText::new(match (backup, picker.mode) {
+                                    (true, LocalPickerMode::Folder) => desktop::tr("Yedekleme klasörü", "Choose a backup folder"),
+                                    (true, LocalPickerMode::File) => desktop::tr("Yedeği aç", "Open a backup"),
+                                    _ => crate::i18n::t("Yerel manga ekle"),
+                                })
                                     .font(ui_theme::font_bold(19.0))
                                     .color(pal.on_surface),
                             );
@@ -3569,52 +3605,54 @@ impl ReaderApp {
                                 },
                             );
                         });
-                        ui.add_space(2.0);
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(crate::i18n::t(
-                                    "Desteklenen biçimler: CBZ, CBR, CB7, CBT, ZIP, RAR, 7Z, TAR, EPUB ve resim dosyaları.",
-                                ))
-                                .font(ui_theme::font_regular(12.0))
-                                .color(pal.on_surface_variant),
-                            )
-                            .wrap(),
-                        );
-                        ui.add_space(8.0);
-                        ui.horizontal(|ui| {
-                            if ui_theme::chip(
-                                ui,
-                                &pal,
-                                crate::i18n::t("Dosya"),
-                                picker.mode == LocalPickerMode::File,
-                            )
-                            .clicked()
-                            {
-                                new_mode = Some(LocalPickerMode::File);
-                            }
+                        if !backup {
                             ui.add_space(2.0);
-                            if ui_theme::chip(
-                                ui,
-                                &pal,
-                                crate::i18n::t("Klasör"),
-                                picker.mode == LocalPickerMode::Folder,
-                            )
-                            .clicked()
-                            {
-                                new_mode = Some(LocalPickerMode::Folder);
-                            }
-                            ui.add_space(8.0);
-                            let hint = if picker.mode == LocalPickerMode::File {
-                                crate::i18n::t("Bir CBZ/CBR/CB7/CBT/EPUB veya resim dosyası seçin.")
-                            } else {
-                                crate::i18n::t("Bir manga klasörü ya da manga klasörlerini içeren bir üst klasör seçin.")
-                            };
-                            ui.label(
-                                egui::RichText::new(hint)
-                                    .font(ui_theme::font_regular(11.5))
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(crate::i18n::t(
+                                        "Desteklenen biçimler: CBZ, CBR, CB7, CBT, ZIP, RAR, 7Z, TAR, EPUB ve resim dosyaları.",
+                                    ))
+                                    .font(ui_theme::font_regular(12.0))
                                     .color(pal.on_surface_variant),
+                                )
+                                .wrap(),
                             );
-                        });
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                if ui_theme::chip(
+                                    ui,
+                                    &pal,
+                                    crate::i18n::t("Dosya"),
+                                    picker.mode == LocalPickerMode::File,
+                                )
+                                .clicked()
+                                {
+                                    new_mode = Some(LocalPickerMode::File);
+                                }
+                                ui.add_space(2.0);
+                                if ui_theme::chip(
+                                    ui,
+                                    &pal,
+                                    crate::i18n::t("Klasör"),
+                                    picker.mode == LocalPickerMode::Folder,
+                                )
+                                .clicked()
+                                {
+                                    new_mode = Some(LocalPickerMode::Folder);
+                                }
+                                ui.add_space(8.0);
+                                let hint = if picker.mode == LocalPickerMode::File {
+                                    crate::i18n::t("Bir CBZ/CBR/CB7/CBT/EPUB veya resim dosyası seçin.")
+                                } else {
+                                    crate::i18n::t("Bir manga klasörü ya da manga klasörlerini içeren bir üst klasör seçin.")
+                                };
+                                ui.label(
+                                    egui::RichText::new(hint)
+                                        .font(ui_theme::font_regular(11.5))
+                                        .color(pal.on_surface_variant),
+                                );
+                            });
+                        }
                         ui.add_space(8.0);
                         ui.horizontal_wrapped(|ui| {
                             for (label, path) in picker.shortcuts.iter().chain(picker.roots.iter())
@@ -3824,7 +3862,7 @@ impl ReaderApp {
                                                     icon_color,
                                                     1.7,
                                                 );
-                                                let kind_note = chapter_kind_hint(path);
+                                                let kind_note = if backup { desktop::tr("Yedek", "Backup") } else { chapter_kind_hint(path) };
                                                 let label_font = ui_theme::font_medium(13.5);
                                                 let note_font = ui_theme::font_regular(10.5);
                                                 let label = ui_theme::ellipsize(
@@ -3902,7 +3940,7 @@ impl ReaderApp {
                         let choice = picker.selected.clone();
                         let choice_ok = match picker.mode {
                             LocalPickerMode::File => choice.as_ref().is_some_and(|path| {
-                                path.is_file() && local::is_supported_local_file(path)
+                                path.is_file() && accepts(path)
                             }),
                             LocalPickerMode::Folder => {
                                 choice.as_ref().is_some_and(|path| path.is_dir())
@@ -3925,7 +3963,12 @@ impl ReaderApp {
                         );
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
-                            let add_label = if picker.mode == LocalPickerMode::File {
+                            let add_label = if backup {
+                                match picker.mode {
+                                    LocalPickerMode::Folder => desktop::tr("Yedek oluştur", "Create backup"),
+                                    LocalPickerMode::File => desktop::tr("Yedeği incele", "Review backup"),
+                                }
+                            } else if picker.mode == LocalPickerMode::File {
                                 crate::i18n::t("Seçilen dosyayı ekle")
                             } else {
                                 crate::i18n::t("Seçili klasörü ekle")
@@ -3935,7 +3978,7 @@ impl ReaderApp {
                                 &pal,
                                 ButtonKind::Filled,
                                 add_label,
-                                Some(Icon::Plus),
+                                (!backup).then_some(Icon::Plus),
                                 choice_ok,
                             )
                             .clicked()
@@ -3957,7 +4000,7 @@ impl ReaderApp {
                             {
                                 close = true;
                             }
-                            if picker.mode == LocalPickerMode::Folder {
+                            if !backup && picker.mode == LocalPickerMode::Folder {
                                 ui.add_space(4.0);
                                 if ui_theme::m3_button(
                                     ui,
@@ -3973,14 +4016,16 @@ impl ReaderApp {
                                 }
                             }
                         });
-                        ui.add_space(4.0);
-                        ui.label(
-                            egui::RichText::new(crate::i18n::t(
-                                "Dosyaları buraya sürükleyip bırakabilirsiniz.",
-                            ))
-                            .font(ui_theme::font_regular(11.0))
-                            .color(pal.on_surface_variant),
-                        );
+                        if !backup {
+                            ui.add_space(4.0);
+                            ui.label(
+                                egui::RichText::new(crate::i18n::t(
+                                    "Dosyaları buraya sürükleyip bırakabilirsiniz.",
+                                ))
+                                .font(ui_theme::font_regular(11.0))
+                                .color(pal.on_surface_variant),
+                            );
+                        }
                             });
                     });
             });
@@ -4011,7 +4056,7 @@ impl ReaderApp {
             };
             if candidate.is_dir() {
                 navigate = Some(candidate);
-            } else if candidate.is_file() && local::is_supported_local_file(&candidate) {
+            } else if picker.mode == LocalPickerMode::File && candidate.is_file() && accepts(&candidate) {
                 picker.dir = candidate
                     .parent()
                     .map(Path::to_path_buf)
@@ -4042,6 +4087,10 @@ impl ReaderApp {
             close = true;
         }
         if let Some(path) = add_path {
+            if backup {
+                self.start_backup(ctx, picker.mode, path);
+                return;
+            }
             match self.add_local_paths(ctx, vec![path]) {
                 Ok(_) => close = true,
                 Err(error) => picker.error = Some(error),
@@ -10868,6 +10917,9 @@ impl ReaderApp {
                         }
                     });
                 });
+                ui.add_space(10.0);
+                settings_section_label(ui, &pal, desktop::tr("Kitaplık yedeği", "Library backup"));
+                settings_card(ui, &pal, |ui| self.backup_controls(ui, &pal));
                 ui.add_space(18.0);
             });
         #[cfg(translation)]
@@ -13352,6 +13404,9 @@ impl eframe::App for ReaderApp {
         if ctx.input(|i| !i.events.is_empty()) {
             touch_ui_activity();
         }
+        if self.backup_dialog(ctx) {
+            return;
+        }
         let dropped_paths: Vec<PathBuf> = ctx.input(|i| {
             i.raw
                 .dropped_files
@@ -13359,7 +13414,7 @@ impl eframe::App for ReaderApp {
                 .filter_map(|file| file.path.clone())
                 .collect()
         });
-        if !dropped_paths.is_empty() {
+        if !dropped_paths.is_empty() && !self.local_picker.as_ref().is_some_and(|p| p.backup) {
             if let Err(error) = self.add_local_paths(ctx, dropped_paths) {
                 self.library_error = Some(error);
             }

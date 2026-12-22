@@ -51,6 +51,7 @@ Edge, Chrome, Chromium or Brave must be installed (launched hidden/off-screen on
 - **Reading languages**, **custom download folder** with verified moves, and **Forget series** cleanup in Settings.
 - Android APK/JAR extensions via embedded Suwayomi/AndroidCompat bridge and bundled JRE (Windows and Linux).
 - Browse/search across sources, catalog install/update/remove, cached extension icons and cover fallbacks.
+- Create and restore library backups in Settings. See [Library backups](README.en.md#library-backups) for details.
 - LTR, RTL and continuous Webtoon reader; fullscreen (F11), zoom, fit width, keyboard shortcuts, reading progress.
 - **Page jump:** clicking the page counter in the Classic reader top bar or the Desktop page chip opens a page
   picker (slider, page number field, First/Last/Go). Works in paged and Webtoon modes; Webtoon opens the
@@ -152,6 +153,7 @@ kurulu olmalıdır (gerektiğinde görünmez/ekran dışı açılır).
 - **Okuma dilleri**, doğrulamalı taşıma ile **özel indirme klasörü** ve **Seriyi unut** temizliği Ayarlar'da.
 - Gömülü Suwayomi/AndroidCompat köprüsü ve JRE ile Android APK/JAR eklentileri (Windows ve Linux).
 - Kaynaklarda arama, katalogdan kurulum/güncelleme/kaldırma, önbellekli eklenti ikonları ve kapak yedekleri.
+- Ayarlardan kitaplık yedeği oluşturun ve eksik kayıtları geri yükleyin.
 - LTR, RTL ve kesintisiz Webtoon okuyucu; yakınlaştırma, genişliğe sığdırma, klavye kısayolları, okuma ilerlemesi.
 - **Sayfaya atlama:** Klasik okuyucu üst çubuğundaki sayfa sayacına veya Masaüstü sayfa rozetine tıklayınca
   kaydırıcı, sayfa numarası kutusu, İlk/Son ve Git düğmeleri olan sayfa seçici açılır. Sayfa ve Webtoon

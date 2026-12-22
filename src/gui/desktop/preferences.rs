@@ -350,6 +350,13 @@ impl ReaderApp {
                 },
             );
         });
+        if draft != self.settings {
+            draft.save();
+            self.apply_preferences(ctx, draft);
+        }
+    }
+
+    pub(in crate::gui) fn apply_preferences(&mut self, ctx: &Context, draft: AppSettings) {
         #[cfg(translation)]
         let translation_languages_changed = draft.translation_source
             != self.settings.translation_source
@@ -362,7 +369,6 @@ impl ReaderApp {
                 self.desktop.catalog_filter.languages = None;
             }
             self.settings = draft;
-            self.settings.save();
             #[cfg(translation)]
             if translation_languages_changed {
                 self.cancel_stale_translation_jobs();
@@ -665,5 +671,7 @@ impl ReaderApp {
         if let Some(index) = remove {
             self.remove_local_source(ctx, index)
         }
+        section(ui, p, tr("Kitaplık yedeği", "Library backup"));
+        self.backup_controls(ui, p);
     }
 }
