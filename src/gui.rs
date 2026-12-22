@@ -1113,6 +1113,7 @@ mod storage;
 mod privacy;
 
 mod packages;
+use packages::*;
 
 struct ReaderApp {
     desktop: desktop::Desktop,
@@ -1171,7 +1172,7 @@ struct ReaderApp {
     installed: Vec<InstalledExtension>,
     installing: HashSet<String>,
     new_repo_url: String,
-    ext_filter: String,
+    ext_filter: PackageFilter,
     show_nsfw: bool,
     ext_status: Option<(String, bool)>,
     ext_tx: Sender<ExtMsg>,
@@ -1344,7 +1345,7 @@ impl ReaderApp {
             installed,
             installing: HashSet::new(),
             new_repo_url: String::new(),
-            ext_filter: String::new(),
+            ext_filter: PackageFilter::default(),
             show_nsfw: saved_nsfw,
             ext_status: None,
             ext_tx,
@@ -1527,6 +1528,7 @@ impl ReaderApp {
                             self.repo_errors.remove(&url);
                             self.repo_errors.remove(&key);
                             self.new_repo_url.clear();
+                            self.desktop.adding_repo=false;
                             self.ext_status =
                                 Some((crate::trf!("Depo eklendi: '{}'", "Repository added: '{}'", store.name), false));
                             self.repo_loading.insert(key);
@@ -7809,9 +7811,12 @@ impl ReaderApp {
     fn extensions_screen(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let pal = self.pal();
         let mut refresh = false;
-        let back = screen_top_bar(ui, &pal, crate::i18n::t("Uzantılar"), true, |ui| {
+        let back = screen_top_bar(ui, &pal, crate::i18n::t("Uzantılar"), !pal.desktop, |ui| {
             if ui_theme::icon_button(ui, &pal, Icon::Refresh, crate::i18n::t("Depoları yenile")).clicked() {
                 refresh = true;
+            }
+            if pal.desktop {
+                self.extension_view_switch(ui, &pal);
             }
         });
         if back {
@@ -7822,7 +7827,7 @@ impl ReaderApp {
             }
             return;
         }
-        // Installed sources load from disk. Only the extension manager needs repository indexes.
+        // Reading and browsing installed extensions do not need the repository indexes.
         if refresh || (self.catalogs.is_empty() && self.repo_errors.is_empty() && self.repo_loading.is_empty()) {
             self.refresh_repos(ctx);
         }
@@ -7833,36 +7838,44 @@ impl ReaderApp {
         let right_w = (total_w - left_w - divider_w).max(260.0);
         let mut new_repo_text = self.new_repo_url.clone();
         let mut actions: (Option<String>, Option<String>) = (None, None);
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
-            ui.allocate_ui_with_layout(
-                egui::vec2(left_w, total_h),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    ui.set_width(left_w);
-                    actions = self.extensions_left_ui(ui, &pal, left_w, &mut new_repo_text);
-                },
-            );
-            ui.allocate_ui_with_layout(
-                egui::vec2(divider_w, total_h),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    let (rect, _) = ui.allocate_exact_size(egui::vec2(divider_w, total_h), egui::Sense::hover());
-                    ui.painter().line_segment(
-                        [rect.center_top(), rect.center_bottom()],
-                        egui::Stroke::new(1.0_f32, Palette::alpha(pal.outline_variant, 150)),
-                    );
-                },
-            );
-            ui.allocate_ui_with_layout(
-                egui::vec2(right_w, total_h),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    ui.set_width(right_w);
-                    self.extensions_right_ui(ui, ctx, &pal, right_w);
-                },
-            );
-        });
+        if pal.desktop {
+            if self.extensions_tabs(ui, &pal) == desktop::ExtensionsPage::Repositories {
+                actions = self.desktop_repositories(ui, &pal, &mut new_repo_text);
+            } else {
+                self.extensions_right_ui(ui, ctx, &pal, total_w);
+            }
+        } else {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(left_w, total_h),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_width(left_w);
+                        actions = self.extensions_left_ui(ui, &pal, left_w, &mut new_repo_text);
+                    },
+                );
+                ui.allocate_ui_with_layout(
+                    egui::vec2(divider_w, total_h),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        let (rect, _) = ui.allocate_exact_size(egui::vec2(divider_w, total_h), egui::Sense::hover());
+                        ui.painter().line_segment(
+                            [rect.center_top(), rect.center_bottom()],
+                            egui::Stroke::new(1.0_f32, Palette::alpha(pal.outline_variant, 150)),
+                        );
+                    },
+                );
+                ui.allocate_ui_with_layout(
+                    egui::vec2(right_w, total_h),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_width(right_w);
+                        self.extensions_right_ui(ui, ctx, &pal, right_w);
+                    },
+                );
+            });
+        }
         let (add_request, remove_repo) = actions;
         if self.new_repo_url != new_repo_text {
             self.new_repo_url = new_repo_text;
@@ -8026,73 +8039,99 @@ impl ReaderApp {
         (add_request, remove_repo)
     }
 
-    fn extensions_right_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, pal: &Palette, right_w: f32) {
-        ui.add_space(8.0);
-        {
-            let filter = &mut self.ext_filter;
-            ui.horizontal(|ui| {
-                ui.add_space(14.0);
-                let field_w = (right_w - 14.0 - 104.0).max(120.0);
-                let _ = ui_theme::search_field(ui, pal, filter, crate::i18n::t("Uzantılarda ara..."), field_w);
-            });
-        }
-        ui.add_space(4.0);
+    fn extensions_right_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        pal: &Palette,
+        right_w: f32,
+    ) {
         let mut selected = self.settings.reading_languages();
-        ui.horizontal(|ui| {
-            ui.add_space(16.0);
-            ui.label(egui::RichText::new(crate::trf!("Okuma dilleri", "Reading languages"))
-                .font(ui_theme::font_medium(12.5))
-                .color(pal.on_surface_variant));
-        });
-        ui.add_space(2.0);
-        ui.horizontal(|ui| {
-            ui.add_space(16.0);
-            if language_select(
-                ui, pal, "ext", &mut selected, &mut self.ext_lang_open,
-                || {
-                    let mut counts = HashMap::new();
-                    let mut packages = HashSet::new();
-                    let mut seen = HashSet::new();
-                    for extension in self.catalogs.values().flatten() {
-                        if !self.show_nsfw && extension.content_warning.is_nsfw() {
-                            continue;
-                        }
-                        packages.insert(&extension.pkg_name);
-                        for lang in extension.languages() {
-                            let code = lang.to_ascii_lowercase();
-                            if seen.insert((&extension.pkg_name, code.clone())) {
-                                *counts.entry(code).or_default() += 1;
-                            }
-                        }
-                    }
-                    (packages.len(), counts)
-                },
-            ) {
-                self.settings.reading_languages = Some(selected.clone());
-                self.settings.save();
+        if pal.desktop {
+            self.extension_filters(ui, pal, &mut selected);
+        } else {
+            ui.add_space(8.0);
+            {
+                let filter = &mut self.ext_filter.search;
+                ui.horizontal(|ui| {
+                    ui.add_space(14.0);
+                    let field_w = (right_w - 14.0 - 104.0).max(120.0);
+                    let _ = ui_theme::search_field(
+                        ui,
+                        pal,
+                        filter,
+                        crate::i18n::t("Uzantılarda ara..."),
+                        field_w,
+                    );
+                });
             }
-        });
-        ui.add_space(4.0);
-        {
-            let show_nsfw = &mut self.show_nsfw;
-            ui.horizontal(|ui| {
-                ui.add_space(16.0);
-                ui.label(
-                    egui::RichText::new(crate::i18n::t("NSFW kaynaklarını göster"))
-                        .font(ui_theme::font_regular(13.0))
-                        .color(pal.on_surface_variant),
-                );
-                ui.add_space(8.0);
-                ui_theme::toggle_switch(ui, pal, show_nsfw);
-            });
+            ui.add_space(4.0);
+            {
+                ui.horizontal(|ui| {
+                    ui.add_space(16.0);
+                    ui.label(
+                        egui::RichText::new(crate::trf!("Okuma dilleri", "Reading languages"))
+                            .font(ui_theme::font_medium(12.5))
+                            .color(pal.on_surface_variant),
+                    );
+                });
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(16.0);
+                    self.extension_languages(ui, pal, &mut selected);
+                });
+                ui.add_space(4.0);
+                {
+                    let show_nsfw = &mut self.show_nsfw;
+                    ui.horizontal(|ui| {
+                        ui.add_space(16.0);
+                        ui.label(
+                            egui::RichText::new(crate::i18n::t("NSFW kaynaklarını göster"))
+                                .font(ui_theme::font_regular(13.0))
+                                .color(pal.on_surface_variant),
+                        );
+                        ui.add_space(8.0);
+                        ui_theme::toggle_switch(ui, pal, show_nsfw);
+                    });
+                }
+                ui.add_space(2.0);
+            }
         }
-        ui.add_space(2.0);
         let (install_request, uninstall_request) = self.catalog_ui(ui, ctx, pal, &selected);
         if let Some(extension) = install_request {
             self.install_extension(ctx, &extension);
         }
         if let Some(pkg) = uninstall_request {
             self.uninstall_extension(ctx, &pkg);
+        }
+    }
+
+    fn extension_languages(
+        &mut self,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        selected: &mut Vec<String>,
+    ) {
+        if language_select(ui, pal, "ext", selected, &mut self.ext_lang_open, || {
+            let mut counts = HashMap::new();
+            let mut packages = HashSet::new();
+            let mut seen = HashSet::new();
+            for extension in self.catalogs.values().flatten() {
+                if !self.show_nsfw && extension.content_warning.is_nsfw() {
+                    continue;
+                }
+                packages.insert(&extension.pkg_name);
+                for lang in extension.languages() {
+                    let code = lang.to_ascii_lowercase();
+                    if seen.insert((&extension.pkg_name, code.clone())) {
+                        *counts.entry(code).or_default() += 1;
+                    }
+                }
+            }
+            (packages.len(), counts)
+        }) {
+            self.settings.reading_languages = Some(selected.to_vec());
+            self.settings.save();
         }
     }
 
@@ -8105,10 +8144,24 @@ impl ReaderApp {
     ) -> (Option<AvailableExtension>, Option<String>) {
         let mut uninstall_request: Option<String> = None;
         let mut install_pkg: Option<String> = None;
-        let entries = packages::CatalogRow::collect(
-            &self.repos, &self.catalogs, &self.installed,
-            &self.ext_filter, selected, self.show_nsfw,
+        let page = if pal.desktop {
+            self.desktop.extensions_page
+        } else {
+            None
+        };
+        let entries = CatalogRow::collect(
+            &self.repos,
+            &self.catalogs,
+            &self.installed,
+            selected,
+            if pal.desktop { self.desktop.packages() } else { &self.ext_filter },
+            self.show_nsfw,
+            page,
         );
+        let installed_only = page == Some(desktop::ExtensionsPage::Installed);
+        if pal.desktop {
+            return self.desktop_packages(ui, ctx, pal, &entries, selected, installed_only);
+        }
         let loading = self.repo_loading.len();
         let mut summary = crate::trf!(
             "{} uzantı  •  {} yüklü",
@@ -8149,7 +8202,7 @@ impl ReaderApp {
         }
         let row_height = 68.0;
         egui::ScrollArea::vertical()
-            .id_salt("catalog_scroll")
+            .id_salt(("catalog_scroll", installed_only))
             .auto_shrink([false, false])
             .show_rows(ui, row_height, entries.len(), |ui, range| {
                 for index in range {
@@ -8267,7 +8320,7 @@ impl ReaderApp {
                 }
             });
         let install_request = install_pkg.and_then(|pkg| {
-            let row = entries.iter().find(|row| row.pkg_name == pkg)?;
+            let row = entries.iter().find(|entry| entry.pkg_name == pkg)?;
             row.package(&self.repos, &self.catalogs).cloned()
         });
         (install_request, uninstall_request)
