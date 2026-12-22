@@ -34,7 +34,7 @@ fn parts_root() -> PathBuf {
         .join("download_parts")
 }
 
-fn parts_dir(url: &str) -> PathBuf {
+pub(crate) fn parts_dir(url: &str) -> PathBuf {
     parts_root().join(fnv1a_hex(url))
 }
 

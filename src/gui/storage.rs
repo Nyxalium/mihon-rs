@@ -1,5 +1,5 @@
 use super::*;
-fn tr(turkish: &'static str, english: &'static str) -> &'static str {
+pub(super) fn tr(turkish: &'static str, english: &'static str) -> &'static str {
     if crate::i18n::is_english() {
         english
     } else {
