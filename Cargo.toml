@@ -6,6 +6,7 @@ description = "Desktop port of Mihon's local library, chapter recognition and re
 license = "Apache-2.0"
 
 [dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 regex = "1"
 zip = { version = "2", default-features = false, features = ["deflate", "deflate64", "lzma"] }
 tar = { version = "0.4", default-features = false }

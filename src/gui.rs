@@ -6474,6 +6474,10 @@ impl ReaderApp {
 
     fn history_screen(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let pal = self.pal();
+        if pal.desktop {
+            self.desktop_history(ui, ctx, &pal);
+            return;
+        }
         let mut clear_all = false;
         let _ = screen_top_bar(ui, &pal, crate::i18n::t("Geçmiş"), false, |ui| {
             if (!self.progress.entries.is_empty() || !self.history_meta.is_empty())
