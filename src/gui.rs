@@ -1108,6 +1108,8 @@ enum ExtMsg {
     },
 }
 
+mod packages;
+
 struct ReaderApp {
     library: PathBuf,
     /// User-added local manga files/folders (persisted in `local_paths.tsv`).
@@ -8162,82 +8164,12 @@ impl ReaderApp {
         ctx: &egui::Context,
         pal: &Palette,
     ) -> (Option<AvailableExtension>, Option<String>) {
-        struct CatalogRow {
-            pkg_name: String,
-            name: String,
-            version_name: String,
-            version_code: i64,
-            summary: String,
-            icon_url: Option<String>,
-            installed: Option<(i64, String)>,
-        }
         let mut uninstall_request: Option<String> = None;
         let mut install_pkg: Option<String> = None;
-        let filter = self.ext_filter.to_lowercase();
-        let installed_map: HashMap<&str, &InstalledExtension> = self
-            .installed
-            .iter()
-            .map(|entry| (entry.pkg_name.as_str(), entry))
-            .collect();
-        let mut by_pkg: HashMap<&str, (&AvailableExtension, Option<&InstalledExtension>)> =
-            HashMap::new();
-        for repo in &self.repos {
-            let Some(list) = self.catalogs.get(&repo.index_url) else {
-                continue;
-            };
-            for extension in list {
-                if !self.show_nsfw && extension.content_warning.is_nsfw() {
-                    continue;
-                }
-                if !self.ext_lang.is_empty()
-                    && !extension.lang.trim().eq_ignore_ascii_case(&self.ext_lang)
-                {
-                    continue;
-                }
-                if !filter.is_empty()
-                    && !extension.name.to_lowercase().contains(&filter)
-                    && !extension.pkg_name.to_lowercase().contains(&filter)
-                {
-                    continue;
-                }
-                let installed = installed_map.get(extension.pkg_name.as_str()).copied();
-                match by_pkg.get(extension.pkg_name.as_str()) {
-                    Some((current, _)) if current.version_code >= extension.version_code => {}
-                    _ => {
-                        by_pkg.insert(extension.pkg_name.as_str(), (extension, installed));
-                    }
-                }
-            }
-        }
-        let mut entries: Vec<CatalogRow> = by_pkg
-            .into_values()
-            .map(|(extension, installed)| CatalogRow {
-                pkg_name: extension.pkg_name.clone(),
-                name: extension.name.clone(),
-                version_name: extension.version_name.clone(),
-                version_code: extension.version_code,
-                summary: crate::trf!(
-                    "{}  •  {}  •  {} kaynak  •  {}",
-                    "{}  •  {}  •  {} sources  •  {}",
-                    extension.lang,
-                    extension.store_name,
-                    extension.sources.len(),
-                    extension.content_warning.label()
-                ),
-                icon_url: extension
-                    .icon_url
-                    .as_deref()
-                    .map(apk_bridge::normalize_cover_url)
-                    .filter(|url| !url.is_empty()),
-                installed: installed.map(|entry| (entry.version_code, entry.version_name.clone())),
-            })
-            .collect();
-        entries.sort_by(|a, b| {
-            a.name
-                .to_lowercase()
-                .cmp(&b.name.to_lowercase())
-                .then_with(|| a.pkg_name.cmp(&b.pkg_name))
-        });
+        let entries = packages::CatalogRow::collect(
+            &self.repos, &self.catalogs, &self.installed,
+            &self.ext_filter, &self.ext_lang, self.show_nsfw,
+        );
         let loading = self.repo_loading.len();
         let mut summary = if self.ext_lang.is_empty() {
             crate::trf!(
@@ -8406,11 +8338,8 @@ impl ReaderApp {
                 }
             });
         let install_request = install_pkg.and_then(|pkg| {
-            self.catalogs
-                .values()
-                .flatten()
-                .find(|extension| extension.pkg_name == pkg)
-                .cloned()
+            let row = entries.iter().find(|row| row.pkg_name == pkg)?;
+            row.package(&self.repos, &self.catalogs).cloned()
         });
         (install_request, uninstall_request)
     }
