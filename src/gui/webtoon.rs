@@ -196,7 +196,7 @@ impl ReaderApp {
         }
     }
 
-    pub(super) fn reader_webtoon_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    pub(super) fn reader_webtoon_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, paused: bool) {
         let pal = self.reader_pal();
         let total = self.chapter().map_or(0, |chapter| chapter.pages.len());
         if total == 0 {
@@ -231,12 +231,13 @@ impl ReaderApp {
 
         let dt = ctx.input(|i| i.stable_dt.clamp(0.001, 0.05));
         let key_scroll = ctx.input(|i| {
+            if paused { return 0.; }
             let bindings = &self.settings.key_bindings;
             let down = f32::from(bindings.any_down(i, BindAction::ScrollDown) as u8);
             let up = f32::from(bindings.any_down(i, BindAction::ScrollUp) as u8);
             (down - up) * KEY_SCROLL_SPEED * dt
         });
-        if key_scroll != 0.0 {
+        if paused || key_scroll != 0.0 {
             self.webtoon.glide = 0.0;
         }
         let glide = if self.settings.reduce_motion || self.webtoon.glide.abs() < 1.0 {

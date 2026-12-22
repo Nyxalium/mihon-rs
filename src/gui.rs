@@ -1185,6 +1185,7 @@ enum ExtMsg {
 }
 
 mod backup;
+pub(crate) mod modal;
 mod feeds;
 mod fullscreen;
 mod desktop;
@@ -3510,10 +3511,12 @@ impl ReaderApp {
         let mut add_path: Option<PathBuf> = None;
         let mut new_mode: Option<LocalPickerMode> = None;
         let backup = picker.backup;
-        let accepts = |path: &Path| if backup {
-            path.extension().is_some_and(|ext| ext == "mihon-backup")
-        } else {
-            local::is_supported_local_file(path)
+        let accepts = |path: &Path| {
+            if backup {
+                path.extension().is_some_and(|ext| ext == "mihon-backup")
+            } else {
+                local::is_supported_local_file(path)
+            }
         };
         let mut go_requested = false;
 
@@ -3540,496 +3543,336 @@ impl ReaderApp {
         dirs.sort_by(|a, b| local::natural_cmp(&a.0, &b.0));
         files.sort_by(|a, b| local::natural_cmp(&a.0, &b.0));
 
-        egui::Area::new(egui::Id::new("local_picker_backdrop"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(ctx.screen_rect().min)
-            .show(ctx, |ui| {
-                let (rect, response) =
-                    ui.allocate_exact_size(ctx.screen_rect().size(), egui::Sense::click());
-                ui.painter()
-                    .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(165));
-                if response.clicked() {
-                    close = true;
+        let title = match (backup, picker.mode) {
+            (true, LocalPickerMode::Folder) => {
+                desktop::tr("Yedekleme klasörü", "Choose a backup folder")
+            }
+            (true, LocalPickerMode::File) => desktop::tr("Yedeği aç", "Open a backup"),
+            _ => crate::i18n::t("Yerel manga ekle"),
+        };
+        let rows = dirs.len()
+            + if picker.mode == LocalPickerMode::File {
+                files.len()
+            } else {
+                0
+            };
+        let dismiss = modal::show(ctx, "file-picker", &pal, 680., title, |ui, _| {
+            ui.horizontal_wrapped(|ui| {
+                if !backup {
+                    for (mode, label) in [
+                        (LocalPickerMode::File, crate::i18n::t("Dosya")),
+                        (LocalPickerMode::Folder, crate::i18n::t("Klasör")),
+                    ] {
+                        if ui_theme::chip(ui, &pal, label, picker.mode == mode).clicked() {
+                            new_mode = Some(mode);
+                        }
+                    }
+                    ui.add_space(8.);
+                    ui.separator();
+                    ui.add_space(8.);
+                }
+                for (label, path) in picker.shortcuts.iter().chain(picker.roots.iter()) {
+                    if ui_theme::m3_button(ui, &pal, ButtonKind::Text, label, None, true).clicked()
+                    {
+                        navigate = Some(path.clone());
+                    }
+                    ui.add_space(4.0);
                 }
             });
-        let card_w = 660.0_f32.min(ctx.screen_rect().width() - 28.0);
-        let max_h = (ctx.screen_rect().height() - 36.0).max(380.0);
-        let list_h = (max_h - 450.0).clamp(100.0, 250.0);
-        egui::Area::new(egui::Id::new("local_picker_card"))
-            .default_height(max_h)
-            .order(egui::Order::Foreground)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .show(ctx, |ui| {
-                egui::Frame::none()
-                    .fill(pal.surface_high)
-                    .rounding(egui::Rounding::same(24.0))
-                    .stroke(egui::Stroke::new(1.0, pal.outline_variant))
-                    .shadow(egui::epaint::Shadow {
-                        offset: egui::vec2(0.0, 8.0),
-                        blur: 28.0,
-                        spread: 0.0,
-                        color: egui::Color32::from_black_alpha(150),
-                    })
-                    .inner_margin(egui::Margin::same(20.0))
-                    .show(ui, |ui| {
-                        ui.set_width(card_w - 40.0);
-                        egui::ScrollArea::vertical()
-                            .id_salt("local_picker_scroll")
-                            .max_height(max_h - 36.0)
-                            .auto_shrink([false, true])
-                            .show(ui, |ui| {
-                        ui.set_width(card_w - 58.0);
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                egui::RichText::new(match (backup, picker.mode) {
-                                    (true, LocalPickerMode::Folder) => desktop::tr("Yedekleme klasörü", "Choose a backup folder"),
-                                    (true, LocalPickerMode::File) => desktop::tr("Yedeği aç", "Open a backup"),
-                                    _ => crate::i18n::t("Yerel manga ekle"),
-                                })
-                                    .font(ui_theme::font_bold(19.0))
-                                    .color(pal.on_surface),
-                            );
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui_theme::icon_button(
-                                        ui,
-                                        &pal,
-                                        Icon::Close,
-                                        crate::i18n::t("Kapat"),
-                                    )
-                                    .clicked()
-                                    {
-                                        close = true;
-                                    }
-                                },
-                            );
-                        });
-                        if !backup {
-                            ui.add_space(2.0);
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(crate::i18n::t(
-                                        "Desteklenen biçimler: CBZ, CBR, CB7, CBT, ZIP, RAR, 7Z, TAR, EPUB ve resim dosyaları.",
-                                    ))
-                                    .font(ui_theme::font_regular(12.0))
-                                    .color(pal.on_surface_variant),
-                                )
-                                .wrap(),
-                            );
-                            ui.add_space(8.0);
-                            ui.horizontal(|ui| {
-                                if ui_theme::chip(
-                                    ui,
-                                    &pal,
-                                    crate::i18n::t("Dosya"),
-                                    picker.mode == LocalPickerMode::File,
-                                )
-                                .clicked()
-                                {
-                                    new_mode = Some(LocalPickerMode::File);
-                                }
-                                ui.add_space(2.0);
-                                if ui_theme::chip(
-                                    ui,
-                                    &pal,
-                                    crate::i18n::t("Klasör"),
-                                    picker.mode == LocalPickerMode::Folder,
-                                )
-                                .clicked()
-                                {
-                                    new_mode = Some(LocalPickerMode::Folder);
-                                }
-                                ui.add_space(8.0);
-                                let hint = if picker.mode == LocalPickerMode::File {
-                                    crate::i18n::t("Bir CBZ/CBR/CB7/CBT/EPUB veya resim dosyası seçin.")
-                                } else {
-                                    crate::i18n::t("Bir manga klasörü ya da manga klasörlerini içeren bir üst klasör seçin.")
-                                };
+            ui.add_space(6.0);
+            let mut go_clicked = false;
+            ui.horizontal(|ui| {
+                if ui_theme::icon_button(ui, &pal, Icon::Back, crate::i18n::t("Yukarı")).clicked()
+                {
+                    if let Some(parent) = picker.dir.parent() {
+                        navigate = Some(parent.to_path_buf());
+                    }
+                }
+                let edit_w = (ui.available_width() - 82.0).max(120.0);
+                let response = ui.add_sized(
+                    [edit_w, 34.0],
+                    egui::TextEdit::singleline(&mut picker.path_edit)
+                        .vertical_align(egui::Align::Center)
+                        .font(ui_theme::font_regular(14.0))
+                        .hint_text(crate::i18n::t("Yol")),
+                );
+                if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    go_clicked = true;
+                }
+                if ui_theme::m3_button(
+                    ui,
+                    &pal,
+                    ButtonKind::Tonal,
+                    crate::i18n::t("Git"),
+                    None,
+                    true,
+                )
+                .clicked()
+                {
+                    go_clicked = true;
+                }
+            });
+            if go_clicked {
+                go_requested = true;
+            }
+            if let Some(error) = &picker.error {
+                ui.add_space(3.0);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(error)
+                            .font(ui_theme::font_regular(12.0))
+                            .color(pal.error),
+                    )
+                    .wrap(),
+                );
+            }
+            ui.add_space(6.0);
+            // Leave room below the list for its frame, selection summary and actions.
+            let list_h = (ui.available_height() - 132.)
+                .clamp(76., 310.)
+                .min((rows as f32 * 38.).max(76.));
+            egui::Frame::none()
+                .fill(pal.surface_low)
+                .stroke((1., pal.outline_variant))
+                .rounding(egui::Rounding::same(9.0))
+                .inner_margin(egui::Margin::same(6.0))
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("local_picker_list")
+                        .max_height(list_h)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            if let Some(error) = &read_error {
+                                ui.add_space(6.0);
                                 ui.label(
-                                    egui::RichText::new(hint)
-                                        .font(ui_theme::font_regular(11.5))
-                                        .color(pal.on_surface_variant),
-                                );
-                            });
-                        }
-                        ui.add_space(8.0);
-                        ui.horizontal_wrapped(|ui| {
-                            for (label, path) in picker.shortcuts.iter().chain(picker.roots.iter())
-                            {
-                                if ui_theme::m3_button(
-                                    ui,
-                                    &pal,
-                                    ButtonKind::Tonal,
-                                    label,
-                                    None,
-                                    true,
-                                )
-                                .clicked()
-                                {
-                                    navigate = Some(path.clone());
-                                }
-                                ui.add_space(4.0);
-                            }
-                        });
-                        ui.add_space(6.0);
-                        let mut go_clicked = false;
-                        ui.horizontal(|ui| {
-                            if ui_theme::icon_button(
-                                ui,
-                                &pal,
-                                Icon::Back,
-                                crate::i18n::t("Yukarı"),
-                            )
-                            .clicked()
-                            {
-                                if let Some(parent) = picker.dir.parent() {
-                                    navigate = Some(parent.to_path_buf());
-                                }
-                            }
-                            let edit_w = (ui.available_width() - 64.0).max(120.0);
-                            let response = ui.add_sized(
-                                [edit_w, 34.0],
-                                egui::TextEdit::singleline(&mut picker.path_edit)
-                                    .font(ui_theme::font_regular(13.0))
-                                    .hint_text(crate::i18n::t("Yol")),
-                            );
-                            if response.lost_focus()
-                                && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                            {
-                                go_clicked = true;
-                            }
-                            if ui_theme::m3_button(
-                                ui,
-                                &pal,
-                                ButtonKind::Tonal,
-                                crate::i18n::t("Git"),
-                                None,
-                                true,
-                            )
-                            .clicked()
-                            {
-                                go_clicked = true;
-                            }
-                        });
-                        if go_clicked {
-                            go_requested = true;
-                        }
-                        if let Some(error) = &picker.error {
-                            ui.add_space(3.0);
-                            ui.add(
-                                egui::Label::new(
                                     egui::RichText::new(error)
                                         .font(ui_theme::font_regular(12.0))
                                         .color(pal.error),
-                                )
-                                .wrap(),
-                            );
-                        }
-                        ui.add_space(6.0);
-                        egui::Frame::none()
-                            .fill(pal.surface_container)
-                            .rounding(egui::Rounding::same(14.0))
-                            .inner_margin(egui::Margin::same(6.0))
-                            .show(ui, |ui| {
-                                egui::ScrollArea::vertical()
-                                    .id_salt("local_picker_list")
-                                    .max_height(list_h)
-                                    .auto_shrink([false, false])
-                                    .show(ui, |ui| {
-                                        if let Some(error) = &read_error {
-                                            ui.add_space(6.0);
-                                            ui.label(
-                                                egui::RichText::new(error)
-                                                    .font(ui_theme::font_regular(12.0))
-                                                    .color(pal.error),
-                                            );
-                                            return;
-                                        }
-                                        let mut any = false;
-                                        for (name, path) in &dirs {
-                                            any = true;
-                                            let is_selected =
-                                                picker.selected.as_deref() == Some(path.as_path());
-                                            let (rect, response) = ui.allocate_exact_size(
-                                                egui::vec2(ui.available_width(), 32.0),
-                                                egui::Sense::click(),
-                                            );
-                                            if is_selected {
-                                                ui.painter().rect_filled(
-                                                    rect,
-                                                    egui::Rounding::same(8.0),
-                                                    pal.secondary_container,
-                                                );
-                                            } else if response.hovered() {
-                                                ui.painter().rect_filled(
-                                                    rect,
-                                                    egui::Rounding::same(8.0),
-                                                    pal.surface_high,
-                                                );
-                                            }
-                                            let fg = if is_selected {
-                                                pal.on_secondary_container
-                                            } else {
-                                                pal.on_surface
-                                            };
-                                            let icon_color = if is_selected {
-                                                pal.on_secondary_container
-                                            } else {
-                                                pal.primary
-                                            };
-                                            ui_theme::paint_icon(
-                                                ui.painter(),
-                                                egui::Rect::from_center_size(
-                                                    egui::pos2(rect.left() + 19.0, rect.center().y),
-                                                    egui::vec2(18.0, 18.0),
-                                                ),
-                                                Icon::Folder,
-                                                icon_color,
-                                                1.7,
-                                            );
-                                            let font = ui_theme::font_medium(13.5);
-                                            let label = ui_theme::ellipsize(
-                                                ui.ctx(),
-                                                name,
-                                                &font,
-                                                (rect.width() - 48.0).max(40.0),
-                                            );
-                                            ui.painter().text(
-                                                egui::pos2(rect.left() + 36.0, rect.center().y),
-                                                egui::Align2::LEFT_CENTER,
-                                                label,
-                                                font,
+                                );
+                                return;
+                            }
+                            let mut any = false;
+                            for (name, path) in &dirs {
+                                any = true;
+                                let is_selected =
+                                    picker.selected.as_deref() == Some(path.as_path());
+                                let (rect, response) = ui.allocate_exact_size(
+                                    egui::vec2(ui.available_width(), 32.0),
+                                    egui::Sense::click(),
+                                );
+                                if is_selected {
+                                    ui.painter().rect_filled(
+                                        rect,
+                                        egui::Rounding::same(8.0),
+                                        pal.secondary_container,
+                                    );
+                                } else if response.hovered() {
+                                    ui.painter().rect_filled(
+                                        rect,
+                                        egui::Rounding::same(8.0),
+                                        pal.surface_high,
+                                    );
+                                }
+                                let fg = if is_selected {
+                                    pal.on_secondary_container
+                                } else {
+                                    pal.on_surface
+                                };
+                                let icon_color = if is_selected {
+                                    pal.on_secondary_container
+                                } else {
+                                    pal.primary
+                                };
+                                ui_theme::paint_icon(
+                                    ui.painter(),
+                                    egui::Rect::from_center_size(
+                                        egui::pos2(rect.left() + 19.0, rect.center().y),
+                                        egui::vec2(18.0, 18.0),
+                                    ),
+                                    Icon::Folder,
+                                    icon_color,
+                                    1.7,
+                                );
+                                let font = ui_theme::font_medium(14.0);
+                                let label = ui_theme::ellipsize(
+                                    ui.ctx(),
+                                    name,
+                                    &font,
+                                    (rect.width() - 48.0).max(40.0),
+                                );
+                                ui.painter().text(
+                                    egui::pos2(rect.left() + 36.0, rect.center().y),
+                                    egui::Align2::LEFT_CENTER,
+                                    label,
+                                    font,
+                                    fg,
+                                );
+                                if response.hovered() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                if picker.mode == LocalPickerMode::File {
+                                    if response.clicked() {
+                                        navigate = Some(path.clone());
+                                    }
+                                } else if response.double_clicked() {
+                                    navigate = Some(path.clone());
+                                } else if response.clicked() {
+                                    select = Some(Some(path.clone()));
+                                }
+                            }
+                            if picker.mode == LocalPickerMode::File {
+                                for (name, path) in &files {
+                                    any = true;
+                                    let is_selected =
+                                        picker.selected.as_deref() == Some(path.as_path());
+                                    let (rect, response) = ui.allocate_exact_size(
+                                        egui::vec2(ui.available_width(), 32.0),
+                                        egui::Sense::click(),
+                                    );
+                                    if is_selected {
+                                        ui.painter().rect_filled(
+                                            rect,
+                                            egui::Rounding::same(8.0),
+                                            pal.secondary_container,
+                                        );
+                                    } else if response.hovered() {
+                                        ui.painter().rect_filled(
+                                            rect,
+                                            egui::Rounding::same(8.0),
+                                            pal.surface_high,
+                                        );
+                                    }
+                                    let fg = if is_selected {
+                                        pal.on_secondary_container
+                                    } else {
+                                        pal.on_surface
+                                    };
+                                    let icon_color = if is_selected {
+                                        pal.on_secondary_container
+                                    } else {
+                                        pal.on_surface_variant
+                                    };
+                                    ui_theme::paint_icon(
+                                        ui.painter(),
+                                        egui::Rect::from_center_size(
+                                            egui::pos2(rect.left() + 19.0, rect.center().y),
+                                            egui::vec2(18.0, 18.0),
+                                        ),
+                                        Icon::File,
+                                        icon_color,
+                                        1.7,
+                                    );
+                                    let kind_note = if backup {
+                                        desktop::tr("Yedek", "Backup")
+                                    } else {
+                                        chapter_kind_hint(path)
+                                    };
+                                    let label_font = ui_theme::font_medium(14.0);
+                                    let note_font = ui_theme::font_regular(12.5);
+                                    let label = ui_theme::ellipsize(
+                                        ui.ctx(),
+                                        name,
+                                        &label_font,
+                                        (rect.width() - 130.0).max(40.0),
+                                    );
+                                    ui.painter().text(
+                                        egui::pos2(rect.left() + 36.0, rect.center().y),
+                                        egui::Align2::LEFT_CENTER,
+                                        label,
+                                        label_font,
+                                        fg,
+                                    );
+                                    let note_w = ui.ctx().fonts(|fonts| {
+                                        fonts
+                                            .layout_no_wrap(
+                                                kind_note.to_string(),
+                                                note_font.clone(),
                                                 fg,
-                                            );
-                                            if response.hovered() {
-                                                ui.ctx().set_cursor_icon(
-                                                    egui::CursorIcon::PointingHand,
-                                                );
-                                            }
-                                            if picker.mode == LocalPickerMode::File {
-                                                if response.clicked() {
-                                                    navigate = Some(path.clone());
-                                                }
-                                            } else if response.double_clicked() {
-                                                navigate = Some(path.clone());
-                                            } else if response.clicked() {
-                                                select = Some(Some(path.clone()));
-                                            }
-                                        }
-                                        if picker.mode == LocalPickerMode::File {
-                                            for (name, path) in &files {
-                                                any = true;
-                                                let is_selected = picker.selected.as_deref()
-                                                    == Some(path.as_path());
-                                                let (rect, response) = ui.allocate_exact_size(
-                                                    egui::vec2(ui.available_width(), 32.0),
-                                                    egui::Sense::click(),
-                                                );
-                                                if is_selected {
-                                                    ui.painter().rect_filled(
-                                                        rect,
-                                                        egui::Rounding::same(8.0),
-                                                        pal.secondary_container,
-                                                    );
-                                                } else if response.hovered() {
-                                                    ui.painter().rect_filled(
-                                                        rect,
-                                                        egui::Rounding::same(8.0),
-                                                        pal.surface_high,
-                                                    );
-                                                }
-                                                let fg = if is_selected {
-                                                    pal.on_secondary_container
-                                                } else {
-                                                    pal.on_surface
-                                                };
-                                                let icon_color = if is_selected {
-                                                    pal.on_secondary_container
-                                                } else {
-                                                    pal.on_surface_variant
-                                                };
-                                                ui_theme::paint_icon(
-                                                    ui.painter(),
-                                                    egui::Rect::from_center_size(
-                                                        egui::pos2(
-                                                            rect.left() + 19.0,
-                                                            rect.center().y,
-                                                        ),
-                                                        egui::vec2(18.0, 18.0),
-                                                    ),
-                                                    Icon::File,
-                                                    icon_color,
-                                                    1.7,
-                                                );
-                                                let kind_note = if backup { desktop::tr("Yedek", "Backup") } else { chapter_kind_hint(path) };
-                                                let label_font = ui_theme::font_medium(13.5);
-                                                let note_font = ui_theme::font_regular(10.5);
-                                                let label = ui_theme::ellipsize(
-                                                    ui.ctx(),
-                                                    name,
-                                                    &label_font,
-                                                    (rect.width() - 130.0).max(40.0),
-                                                );
-                                                ui.painter().text(
-                                                    egui::pos2(
-                                                        rect.left() + 36.0,
-                                                        rect.center().y,
-                                                    ),
-                                                    egui::Align2::LEFT_CENTER,
-                                                    label,
-                                                    label_font,
-                                                    fg,
-                                                );
-                                                let note_w = ui.ctx().fonts(|fonts| {
-                                                    fonts
-                                                        .layout_no_wrap(
-                                                            kind_note.to_string(),
-                                                            note_font.clone(),
-                                                            fg,
-                                                        )
-                                                        .size()
-                                                        .x
-                                                });
-                                                ui.painter().text(
-                                                    egui::pos2(
-                                                        rect.right() - 10.0 - note_w,
-                                                        rect.center().y,
-                                                    ),
-                                                    egui::Align2::LEFT_CENTER,
-                                                    kind_note,
-                                                    note_font,
-                                                    pal.on_surface_variant,
-                                                );
-                                                if response.hovered() {
-                                                    ui.ctx().set_cursor_icon(
-                                                        egui::CursorIcon::PointingHand,
-                                                    );
-                                                }
-                                                if response.double_clicked() {
-                                                    select = Some(Some(path.clone()));
-                                                    add_path = Some(path.clone());
-                                                } else if response.clicked() {
-                                                    select = Some(Some(path.clone()));
-                                                }
-                                            }
-                                        }
-                                        if !any {
-                                            ui.add_space(14.0);
-                                            ui.vertical_centered(|ui| {
-                                                let empty_text = if picker.mode
-                                                    == LocalPickerMode::File
-                                                {
-                                                    crate::i18n::t(
-                                                        "Bu klasörde desteklenen dosya yok.",
-                                                    )
-                                                } else {
-                                                    crate::i18n::t("Klasör boş.")
-                                                };
-                                                ui.label(
-                                                    egui::RichText::new(empty_text)
-                                                        .font(ui_theme::font_regular(12.5))
-                                                        .color(pal.on_surface_variant),
-                                                );
-                                            });
-                                            ui.add_space(14.0);
-                                        }
+                                            )
+                                            .size()
+                                            .x
                                     });
-                            });
-                        ui.add_space(8.0);
-                        let choice = picker.selected.clone();
-                        let choice_ok = match picker.mode {
-                            LocalPickerMode::File => choice.as_ref().is_some_and(|path| {
-                                path.is_file() && accepts(path)
-                            }),
-                            LocalPickerMode::Folder => {
-                                choice.as_ref().is_some_and(|path| path.is_dir())
-                            }
-                        };
-                        let choice_text = choice
-                            .as_ref()
-                            .map(|path| path.display().to_string())
-                            .unwrap_or_else(|| "—".to_string());
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(crate::trf!(
-                                    "Seçili: {choice_text}",
-                                    "Selected: {choice_text}"
-                                ))
-                                .font(ui_theme::font_regular(12.0))
-                                .color(pal.on_surface_variant),
-                            )
-                            .wrap(),
-                        );
-                        ui.add_space(6.0);
-                        ui.horizontal(|ui| {
-                            let add_label = if backup {
-                                match picker.mode {
-                                    LocalPickerMode::Folder => desktop::tr("Yedek oluştur", "Create backup"),
-                                    LocalPickerMode::File => desktop::tr("Yedeği incele", "Review backup"),
-                                }
-                            } else if picker.mode == LocalPickerMode::File {
-                                crate::i18n::t("Seçilen dosyayı ekle")
-                            } else {
-                                crate::i18n::t("Seçili klasörü ekle")
-                            };
-                            if ui_theme::m3_button(
-                                ui,
-                                &pal,
-                                ButtonKind::Filled,
-                                add_label,
-                                (!backup).then_some(Icon::Plus),
-                                choice_ok,
-                            )
-                            .clicked()
-                            {
-                                if let Some(path) = choice.clone() {
-                                    add_path = Some(path);
+                                    ui.painter().text(
+                                        egui::pos2(rect.right() - 10.0 - note_w, rect.center().y),
+                                        egui::Align2::LEFT_CENTER,
+                                        kind_note,
+                                        note_font,
+                                        pal.on_surface_variant,
+                                    );
+                                    if response.hovered() {
+                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                    }
+                                    if response.double_clicked() {
+                                        select = Some(Some(path.clone()));
+                                        add_path = Some(path.clone());
+                                    } else if response.clicked() {
+                                        select = Some(Some(path.clone()));
+                                    }
                                 }
                             }
-                            ui.add_space(4.0);
-                            if ui_theme::m3_button(
-                                ui,
-                                &pal,
-                                ButtonKind::Tonal,
-                                crate::i18n::t("Vazgeç"),
-                                None,
-                                true,
-                            )
-                            .clicked()
-                            {
-                                close = true;
-                            }
-                            if !backup && picker.mode == LocalPickerMode::Folder {
-                                ui.add_space(4.0);
-                                if ui_theme::m3_button(
-                                    ui,
-                                    &pal,
-                                    ButtonKind::Text,
-                                    crate::i18n::t("Bu klasörü ekle"),
-                                    Some(Icon::Folder),
-                                    true,
-                                )
-                                .clicked()
-                                {
-                                    add_path = Some(picker.dir.clone());
-                                }
+                            if !any {
+                                ui.add_space(14.0);
+                                ui.vertical_centered(|ui| {
+                                    let empty_text = if picker.mode == LocalPickerMode::File {
+                                        crate::i18n::t("Bu klasörde desteklenen dosya yok.")
+                                    } else {
+                                        crate::i18n::t("Klasör boş.")
+                                    };
+                                    ui.label(
+                                        egui::RichText::new(empty_text)
+                                            .font(ui_theme::font_regular(12.5))
+                                            .color(pal.on_surface_variant),
+                                    );
+                                });
+                                ui.add_space(14.0);
                             }
                         });
-                        if !backup {
-                            ui.add_space(4.0);
-                            ui.label(
-                                egui::RichText::new(crate::i18n::t(
-                                    "Dosyaları buraya sürükleyip bırakabilirsiniz.",
-                                ))
-                                .font(ui_theme::font_regular(11.0))
-                                .color(pal.on_surface_variant),
-                            );
-                        }
-                            });
-                    });
-            });
-
+                });
+            ui.add_space(8.0);
+            let choice = picker.selected.clone();
+            let choice_ok = match picker.mode {
+                LocalPickerMode::File => choice
+                    .as_ref()
+                    .is_some_and(|path| path.is_file() && accepts(path)),
+                LocalPickerMode::Folder => choice.as_ref().is_some_and(|path| path.is_dir()),
+            };
+            let hint = if let Some(path) = &choice {
+                path.display().to_string()
+            } else if backup {
+                desktop::tr(
+                    "Bir .mihon-backup dosyası seçin.",
+                    "Choose a .mihon-backup file.",
+                )
+                .to_owned()
+            } else {
+                desktop::tr(
+                    "Arşiv, EPUB veya resim seçin.",
+                    "Choose a comic archive, EPUB or image.",
+                )
+                .to_owned()
+            };
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(&hint)
+                        .font(ui_theme::font_regular(13.))
+                        .color(pal.on_surface_variant),
+                )
+                .truncate(),
+            )
+            .on_hover_text(hint);
+            let label = match (backup, picker.mode) {
+                (true, LocalPickerMode::Folder) => desktop::tr("Yedek oluştur", "Create backup"),
+                (true, LocalPickerMode::File) => desktop::tr("Yedeği incele", "Review backup"),
+                (false, LocalPickerMode::Folder) => desktop::tr("Klasör ekle", "Add folder"),
+                (false, LocalPickerMode::File) => desktop::tr("Dosya ekle", "Add file"),
+            };
+            let (accept, cancel) = modal::actions(ui, &pal, label, ButtonKind::Filled, choice_ok);
+            if accept {
+                add_path = choice;
+            }
+            close |= cancel;
+        });
+        close |= dismiss;
         if let Some(mode) = new_mode {
             if picker.mode != mode {
                 picker.mode = mode;
@@ -4056,7 +3899,10 @@ impl ReaderApp {
             };
             if candidate.is_dir() {
                 navigate = Some(candidate);
-            } else if picker.mode == LocalPickerMode::File && candidate.is_file() && accepts(&candidate) {
+            } else if picker.mode == LocalPickerMode::File
+                && candidate.is_file()
+                && accepts(&candidate)
+            {
                 picker.dir = candidate
                     .parent()
                     .map(Path::to_path_buf)
@@ -4083,11 +3929,13 @@ impl ReaderApp {
         if let Some(dir) = navigate {
             picker.navigate(dir);
         }
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            close = true;
+        if close {
+            modal::dismiss(ctx);
+            return;
         }
         if let Some(path) = add_path {
             if backup {
+                modal::dismiss(ctx);
                 self.start_backup(ctx, picker.mode, path);
                 return;
             }
@@ -4096,7 +3944,9 @@ impl ReaderApp {
                 Err(error) => picker.error = Some(error),
             }
         }
-        if !close {
+        if close {
+            modal::dismiss(ctx);
+        } else {
             self.local_picker = Some(picker);
         }
     }
@@ -4242,97 +4092,26 @@ impl ReaderApp {
             self.library_confirm = None;
             return;
         };
-        let name = manga.name.clone();
-        let is_online = manga.online_source.is_some();
-        let message = if is_online {
-            crate::trf!("\"{name}\" kütüphaneden kaldırılsın mı? İndirilen bölümler ve okuma geçmişi silinmez.", "Remove \"{name}\" from library? Downloaded chapters and reading history will not be deleted.")
+        let message = if manga.online_source.is_some() {
+            desktop::tr(
+                "İndirilen bölümler ve okuma geçmişi korunur.",
+                "Your downloads and reading history will stay on this device.",
+            )
         } else {
-            crate::trf!("\"{name}\" kütüphaneden kaldırılsın mı? Diskteki dosya/klasör silinmez, yalnızca listeden gizlenir.", "Remove \"{name}\" from library? The file/folder on disk is not deleted, only hidden from the list.")
+            desktop::tr(
+                "Kitaplıktan gizlenir. Diskteki dosyalar korunur.",
+                "This hides the title from your library. Your files stay on disk.",
+            )
         };
-        let mut close = false;
-        let mut confirmed = false;
-        egui::Area::new(egui::Id::new("lib_confirm_backdrop"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(ctx.screen_rect().min)
-            .show(ctx, |ui| {
-                let (rect, response) =
-                    ui.allocate_exact_size(ctx.screen_rect().size(), egui::Sense::click());
-                ui.painter()
-                    .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(150));
-                if response.clicked() {
-                    close = true;
-                }
-            });
-        let card_w = 380.0_f32.min(ctx.screen_rect().width() - 32.0);
-        egui::Area::new(egui::Id::new("lib_confirm_card"))
-            .order(egui::Order::Foreground)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .show(ctx, |ui| {
-                egui::Frame::none()
-                    .fill(pal.surface_high)
-                    .rounding(egui::Rounding::same(24.0))
-                    .stroke(egui::Stroke::new(1.0, pal.outline_variant))
-                    .shadow(egui::epaint::Shadow {
-                        offset: egui::vec2(0.0, 8.0),
-                        blur: 28.0,
-                        spread: 0.0,
-                        color: egui::Color32::from_black_alpha(140),
-                    })
-                    .inner_margin(egui::Margin::same(22.0))
-                    .show(ui, |ui| {
-                        ui.set_width(card_w - 44.0);
-                        ui.label(
-                            egui::RichText::new(crate::i18n::t("Kütüphaneden sil"))
-                                .font(ui_theme::font_bold(19.0))
-                                .color(pal.on_surface),
-                        );
-                        ui.add_space(8.0);
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(&message)
-                                    .font(ui_theme::font_regular(13.5))
-                                    .color(pal.on_surface_variant),
-                            )
-                            .wrap(),
-                        );
-                        ui.add_space(18.0);
-                        ui.horizontal(|ui| {
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui_theme::m3_button(
-                                        ui,
-                                        pal,
-                                        ButtonKind::Error,
-                                        crate::i18n::t("Kütüphaneden sil"),
-                                        Some(Icon::Trash),
-                                        true,
-                                    )
-                                    .clicked()
-                                    {
-                                        confirmed = true;
-                                    }
-                                    ui.add_space(6.0);
-                                    if ui_theme::m3_button(
-                                        ui,
-                                        pal,
-                                        ButtonKind::Tonal,
-                                        crate::i18n::t("Vazgeç"),
-                                        None,
-                                        true,
-                                    )
-                                    .clicked()
-                                    {
-                                        close = true;
-                                    }
-                                },
-                            );
-                        });
-                    });
-            });
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            close = true;
-        }
+        let (confirmed, mut close) = modal::confirm(
+            ctx,
+            pal,
+            "library-remove",
+            desktop::tr("Kitaplıktan kaldır", "Remove from library"),
+            Some(&manga.name),
+            message,
+            desktop::tr("Kaldır", "Remove"),
+        );
         if confirmed {
             self.remove_from_library(manga_idx);
             close = true;
@@ -5121,220 +4900,108 @@ impl ReaderApp {
             .as_ref()
             .filter(|(idx, _)| *idx == manga_idx)
             .map(|(_, limit)| *limit);
-        let mut close = false;
-        let mut choose: Option<Option<usize>> = None;
-        let mut start_now: Option<Option<usize>> = None;
+        let mut choose = None;
+        let mut start_now = None;
         let mut back_to_choices = false;
-        egui::Area::new(egui::Id::new("batch_dialog_backdrop"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(ctx.screen_rect().min)
-            .show(ctx, |ui| {
-                let (rect, response) =
-                    ui.allocate_exact_size(ctx.screen_rect().size(), egui::Sense::click());
-                ui.painter()
-                    .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(150));
-                if response.clicked() {
-                    close = true;
+        let heading = if confirm_choice.is_some() {
+            crate::i18n::t("İndirmeyi onayla")
+        } else {
+            crate::i18n::t("Toplu indirme")
+        };
+        let mut cancel = false;
+        let mut close = modal::show(ctx, "batch-download", pal, 466., heading, |ui, _| {
+            ui.label(
+                egui::RichText::new(&title)
+                    .font(ui_theme::font_medium(16.))
+                    .color(pal.on_surface),
+            );
+            ui.add_space(4.);
+            if let Some(limit) = confirm_choice {
+                let take = remaining.min(limit.unwrap_or(usize::MAX));
+                modal::description(ui, pal, &crate::trf!(
+                    "{take} bölüm sıraya eklenecek. Aynı anda en fazla {active_limit} bölüm indirilir.",
+                    "Queue {take} chapters and download up to {active_limit} at a time."));
+                if let Some(first) = &next_chapter {
+                    ui.add_space(6.);
+                    modal::description(
+                        ui,
+                        pal,
+                        &crate::trf!("İlk bölüm: {first}", "Starting with {first}"),
+                    );
                 }
-            });
-        let card_w = 360.0_f32.min(ctx.screen_rect().width() - 32.0);
-        egui::Area::new(egui::Id::new("batch_dialog_card"))
-            .order(egui::Order::Foreground)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .show(ctx, |ui| {
-                egui::Frame::none()
-                    .fill(pal.surface_high)
-                    .rounding(egui::Rounding::same(24.0))
-                    .stroke(egui::Stroke::new(1.0, pal.outline_variant))
-                    .shadow(egui::epaint::Shadow {
-                        offset: egui::vec2(0.0, 8.0),
-                        blur: 28.0,
-                        spread: 0.0,
-                        color: egui::Color32::from_black_alpha(140),
-                    })
-                    .inner_margin(egui::Margin::same(22.0))
-                    .show(ui, |ui| {
-                        ui.set_width(card_w - 44.0);
-                        ui.label(
-                            egui::RichText::new(if confirm_choice.is_some() {
-                                crate::i18n::t("İndirmeyi onayla")
-                            } else {
-                                crate::i18n::t("Toplu indirme")
-                            })
-                            .font(ui_theme::font_bold(20.0))
-                            .color(pal.on_surface),
-                        );
-                        ui.add_space(4.0);
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(&title)
-                                    .font(ui_theme::font_medium(13.5))
-                                    .color(pal.primary),
-                            )
-                            .truncate(),
-                        );
-                        ui.add_space(6.0);
-                        if let Some(selected_limit) = confirm_choice {
-                            let take = plan.len().min(selected_limit.unwrap_or(usize::MAX));
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(crate::trf!("Seçim: {take} bölüm. Bu {take} bölüm kuyruğa alınacak; aynı anda en fazla {active_limit} bölüm indirilecek (Ayarlar > Aynı anda indirilecek bölüm sayısı).", "Selection: {take} chapters. These {take} chapters will be queued; at most {active_limit} chapters will download at once (Settings > Simultaneous chapter downloads)."))
-                                    .font(ui_theme::font_regular(13.0))
-                                    .color(pal.on_surface_variant),
-                                )
-                                .wrap(),
-                            );
-                            if let Some(next_chapter) = &next_chapter {
-                                ui.add_space(6.0);
-                                let start_hint = if starts_after_read {
-                                    crate::trf!("Okuduğunuz bölümler atlanır; sıradaki ilk bölüm: {next_chapter}", "Read chapters are skipped; first upcoming chapter: {next_chapter}")
-                                } else {
-                                    crate::trf!("İlk bölümden başlanır: {next_chapter}", "Starting from the first chapter: {next_chapter}")
-                                };
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(start_hint)
-                                            .font(ui_theme::font_medium(12.5))
-                                            .color(pal.primary),
-                                    )
-                                    .wrap(),
-                                );
-                            }
-                            ui.add_space(14.0);
-                            ui.horizontal(|ui| {
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if ui_theme::m3_button(
-                                            ui,
-                                            pal,
-                                            ButtonKind::Filled,
-                                            crate::i18n::t("İndirmeyi başlat"),
-                                            Some(Icon::Download),
-                                            take > 0,
-                                        )
-                                        .clicked()
-                                        {
-                                            start_now = Some(selected_limit);
-                                        }
-                                        ui.add_space(6.0);
-                                        if ui_theme::m3_button(
-                                            ui,
-                                            pal,
-                                            ButtonKind::Tonal,
-                                            crate::i18n::t("Vazgeç"),
-                                            None,
-                                            true,
-                                        )
-                                        .clicked()
-                                        {
-                                            close = true;
-                                        }
-                                        ui.add_space(6.0);
-                                        if ui_theme::m3_button(
-                                            ui,
-                                            pal,
-                                            ButtonKind::Text,
-                                            crate::i18n::t("Geri"),
-                                            None,
-                                            true,
-                                        )
-                                        .clicked()
-                                        {
-                                            back_to_choices = true;
-                                        }
-                                    },
-                                );
-                            });
-                        } else {
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(if remaining > 0 {
-                                        crate::trf!("İndirilebilecek {remaining} bölüm var. Kaç bölüm indirilsin?", "{remaining} chapters can be downloaded. How many should be downloaded?")
-                                    } else {
-                                        crate::i18n::t("İndirilebilecek yeni bölüm yok.").to_string()
-                                    })
-                                    .font(ui_theme::font_regular(13.0))
-                                    .color(pal.on_surface_variant),
-                                )
-                                .wrap(),
-                            );
-                            if let Some(next_chapter) = &next_chapter {
-                                ui.add_space(6.0);
-                                let start_hint = if starts_after_read {
-                                    crate::trf!("Okuduğunuz bölümler atlanır; sıradaki ilk bölüm: {next_chapter}", "Read chapters are skipped; first upcoming chapter: {next_chapter}")
-                                } else {
-                                    crate::trf!("İlk bölümden başlanır: {next_chapter}", "Starting from the first chapter: {next_chapter}")
-                                };
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(start_hint)
-                                            .font(ui_theme::font_medium(12.5))
-                                            .color(pal.primary),
-                                    )
-                                    .wrap(),
-                                );
-                            }
-                            ui.add_space(6.0);
-                            ui.label(
-                                egui::RichText::new(crate::trf!("Aynı anda en fazla {active_limit} bölüm indirilir (Ayarlar'dan değiştirilir).", "At most {active_limit} chapters download at once (change in Settings)."))
-                                .font(ui_theme::font_regular(12.0))
-                                .color(pal.on_surface_variant),
-                            );
-                            ui.add_space(12.0);
-                            for (label, limit) in [
-                                (crate::i18n::t("İlk 5 bölüm"), Some(5usize)),
-                                (crate::i18n::t("İlk 10 bölüm"), Some(10usize)),
-                                (crate::i18n::t("Tüm bölümler"), None),
-                            ] {
-                                let enabled = remaining > 0;
-                                let text = match limit {
-                                    Some(n) => {
-                                        if remaining > 0 {
-                                            format!("{label} ({})", n.min(remaining))
-                                        } else {
-                                            label.to_string()
-                                        }
-                                    }
-                                    None => {
-                                        if remaining > 0 {
-                                            format!("{label} ({remaining})")
-                                        } else {
-                                            label.to_string()
-                                        }
-                                    }
-                                };
-                                if dialog_option_button(ui, pal, &text, Some(Icon::Download), enabled) {
-                                    choose = Some(limit);
-                                }
-                                ui.add_space(6.0);
-                            }
-                            ui.add_space(4.0);
-                            ui.horizontal(|ui| {
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if ui_theme::m3_button(
-                                            ui,
-                                            pal,
-                                            ButtonKind::Tonal,
-                                            crate::i18n::t("İptal"),
-                                            None,
-                                            true,
-                                        )
-                                        .clicked()
-                                        {
-                                            close = true;
-                                        }
-                                    },
-                                );
-                            });
-                        }
-                    });
-            });
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            close = true;
-        }
+                ui.add_space(16.);
+                modal::footer(ui, |ui| {
+                    if ui_theme::m3_button(
+                        ui,
+                        pal,
+                        ButtonKind::Filled,
+                        crate::i18n::t("İndirmeyi başlat"),
+                        Some(Icon::Download),
+                        take > 0,
+                    )
+                    .clicked()
+                    {
+                        start_now = Some(limit);
+                    }
+                    back_to_choices = ui_theme::m3_button(
+                        ui,
+                        pal,
+                        ButtonKind::Text,
+                        crate::i18n::t("Geri"),
+                        None,
+                        true,
+                    )
+                    .clicked();
+                });
+            } else if remaining > 0 {
+                if let Some(first) = &next_chapter {
+                    let hint = if starts_after_read {
+                        crate::trf!("Okuma konumundan devam: {first}", "Continue from {first}")
+                    } else {
+                        crate::trf!("İlk bölüm: {first}", "Starting with {first}")
+                    };
+                    modal::description(ui, pal, &hint);
+                }
+                ui.add_space(10.);
+                for n in [5, 10] {
+                    if remaining > n
+                        && dialog_option_button(
+                            ui,
+                            pal,
+                            &crate::trf!("Sıradaki {n} bölüm", "Next {n} chapters"),
+                            Some(Icon::Download),
+                            true,
+                        )
+                    {
+                        choose = Some(Some(n));
+                    }
+                }
+                if dialog_option_button(
+                    ui,
+                    pal,
+                    &crate::trf!("Tüm bölümler ({remaining})", "All available ({remaining})"),
+                    Some(Icon::Download),
+                    true,
+                ) {
+                    choose = Some(None);
+                }
+            } else {
+                modal::description(ui, pal, crate::i18n::t("İndirilebilecek yeni bölüm yok."));
+                ui.add_space(14.);
+                modal::footer(ui, |ui| {
+                    cancel = ui_theme::m3_button(
+                        ui,
+                        pal,
+                        ButtonKind::Tonal,
+                        desktop::tr("Kapat", "Close"),
+                        None,
+                        true,
+                    )
+                    .clicked();
+                });
+            }
+        });
+        close |= cancel;
         if let Some(limit) = choose {
             // Explicit confirmation so a batch choice never starts downloading many chapters
             // from a single accidental click.
@@ -5349,6 +5016,7 @@ impl ReaderApp {
             close = true;
         }
         if close {
+            modal::dismiss(ctx);
             self.batch_dialog = None;
             self.batch_confirm = None;
         }
@@ -5359,94 +5027,18 @@ impl ReaderApp {
         let Some((path, title)) = self.translation_delete_confirm.clone() else {
             return;
         };
-        let mut close = false;
-        let mut confirmed = false;
-        egui::Area::new(egui::Id::new("translation_delete_backdrop"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(ctx.screen_rect().min)
-            .show(ctx, |ui| {
-                let (rect, response) =
-                    ui.allocate_exact_size(ctx.screen_rect().size(), egui::Sense::click());
-                ui.painter()
-                    .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(150));
-                if response.clicked() {
-                    close = true;
-                }
-            });
-        let card_w = 390.0_f32.min(ctx.screen_rect().width() - 32.0);
-        egui::Area::new(egui::Id::new("translation_delete_card"))
-            .order(egui::Order::Foreground)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .show(ctx, |ui| {
-                egui::Frame::none()
-                    .fill(pal.surface_high)
-                    .rounding(egui::Rounding::same(24.0))
-                    .stroke(egui::Stroke::new(1.0, pal.outline_variant))
-                    .shadow(egui::epaint::Shadow {
-                        offset: egui::vec2(0.0, 8.0),
-                        blur: 28.0,
-                        spread: 0.0,
-                        color: egui::Color32::from_black_alpha(140),
-                    })
-                    .inner_margin(egui::Margin::same(22.0))
-                    .show(ui, |ui| {
-                        ui.set_width(card_w - 44.0);
-                        ui.label(
-                            egui::RichText::new(crate::trf!("Çeviriyi sil", "Delete translation"))
-                                .font(ui_theme::font_bold(19.0))
-                                .color(pal.on_surface),
-                        );
-                        ui.add_space(8.0);
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(crate::trf!(
-                                    "\"{}\" için kaydedilmiş tüm çeviriler silinsin mi? Bu işlem geri alınamaz.",
-                                    "Delete all saved translations for \"{}\"? This cannot be undone.",
-                                    title
-                                ))
-                                .font(ui_theme::font_regular(13.5))
-                                .color(pal.on_surface_variant),
-                            )
-                            .wrap(),
-                        );
-                        ui.add_space(18.0);
-                        ui.horizontal(|ui| {
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui_theme::m3_button(
-                                        ui,
-                                        pal,
-                                        ButtonKind::Error,
-                                        &crate::trf!("Sil", "Delete"),
-                                        Some(Icon::Trash),
-                                        true,
-                                    )
-                                    .clicked()
-                                    {
-                                        confirmed = true;
-                                    }
-                                    ui.add_space(6.0);
-                                    if ui_theme::m3_button(
-                                        ui,
-                                        pal,
-                                        ButtonKind::Tonal,
-                                        &crate::trf!("Vazgeç", "Cancel"),
-                                        None,
-                                        true,
-                                    )
-                                    .clicked()
-                                    {
-                                        close = true;
-                                    }
-                                },
-                            );
-                        });
-                    });
-            });
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            close = true;
-        }
+        let (confirmed, close) = modal::confirm(
+            ctx,
+            pal,
+            "delete-translation",
+            desktop::tr("Çeviriyi sil", "Delete translation"),
+            Some(&title),
+            desktop::tr(
+                "Bu bölümün kayıtlı çevirileri kalıcı olarak silinir.",
+                "This permanently deletes all saved translations for this chapter.",
+            ),
+            crate::i18n::t("Sil"),
+        );
         if confirmed {
             self.translation_delete_confirm = None;
             self.delete_chapter_translations(ctx, &path);
@@ -5470,200 +5062,142 @@ impl ReaderApp {
         if self.page_picker_page >= total {
             self.page_picker_page = current;
         }
-        let mut close = false;
-        let mut jump: Option<usize> = None;
-        egui::Area::new(egui::Id::new("page_picker_backdrop"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(ctx.screen_rect().min)
-            .show(ctx, |ui| {
-                let (rect, response) =
-                    ui.allocate_exact_size(ctx.screen_rect().size(), egui::Sense::click());
-                ui.painter()
-                    .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(150));
-                if response.clicked() {
-                    close = true;
-                }
-            });
-        let card_w = 380.0_f32.min(ctx.screen_rect().width() - 32.0);
-        egui::Area::new(egui::Id::new("page_picker_card"))
-            .order(egui::Order::Foreground)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .show(ctx, |ui| {
-                egui::Frame::none()
-                    .fill(pal.surface_high)
-                    .rounding(egui::Rounding::same(24.0))
-                    .stroke(egui::Stroke::new(1.0, pal.outline_variant))
-                    .shadow(egui::epaint::Shadow {
-                        offset: egui::vec2(0.0, 8.0),
-                        blur: 28.0,
-                        spread: 0.0,
-                        color: egui::Color32::from_black_alpha(140),
-                    })
-                    .inner_margin(egui::Margin::same(22.0))
-                    .show(ui, |ui| {
-                        ui.set_width(card_w - 44.0);
-                        ui.label(
-                            egui::RichText::new(crate::trf!("Sayfaya git", "Go to page"))
-                                .font(ui_theme::font_bold(19.0))
-                                .color(pal.on_surface),
-                        );
-                        ui.add_space(4.0);
+        let mut jump = None;
+        let mut cancel = false;
+        let dismiss = modal::show(
+            ctx,
+            "page-picker",
+            pal,
+            432.,
+            desktop::tr("Sayfaya git", "Go to page"),
+            |ui, first| {
+                let mut submitted = false;
+                ui.horizontal_wrapped(|ui| {
+                    let width = (ui.available_width() - 172.).max(90.);
+                    ui.allocate_ui(egui::vec2(width, 40.), |ui| {
+                        ui.set_width(width);
                         ui.add(
                             egui::Label::new(
                                 egui::RichText::new(&chapter_name)
-                                    .font(ui_theme::font_medium(13.5))
-                                    .color(pal.primary),
+                                    .font(ui_theme::font_medium(15.))
+                                    .color(pal.on_surface),
                             )
                             .truncate(),
-                        );
-                        ui.add_space(6.0);
-                        ui.label(
-                            egui::RichText::new(crate::trf!(
-                                "Sayfa {} / {}",
-                                "Page {} / {}",
-                                current + 1,
-                                total
-                            ))
-                            .font(ui_theme::font_regular(12.5))
+                        )
+                        .on_hover_text(&chapter_name);
+                    });
+                    let mut edit = egui::TextEdit::singleline(&mut self.page_picker_input)
+                        .font(ui_theme::font_medium(16.))
+                        .desired_width(60.)
+                        .margin(egui::Margin::symmetric(10., 8.))
+                        .show(ui);
+                    submitted = edit.response.lost_focus()
+                        && ctx.input(|i| settings::pressed_once(i, egui::Key::Enter));
+                    if first || submitted {
+                        use egui::text::{CCursor, CCursorRange};
+                        edit.response.request_focus();
+                        edit.state.cursor.set_char_range(Some(CCursorRange::two(
+                            CCursor::new(0),
+                            CCursor::new(self.page_picker_input.chars().count()),
+                        )));
+                        edit.state.store(ctx, edit.response.id);
+                    }
+                    ui.label(
+                        egui::RichText::new(format!("/ {total}"))
+                            .font(ui_theme::font_regular(15.))
                             .color(pal.on_surface_variant),
-                        );
-                        ui.add_space(10.0);
-                        let mut target = self.page_picker_page.min(total - 1);
-                        let previous = target;
-                        ui.scope(|ui| {
-                            ui.visuals_mut().widgets.inactive.bg_fill =
-                                Palette::alpha(pal.on_surface_variant, 85);
-                            ui.visuals_mut().widgets.hovered.bg_fill =
-                                Palette::alpha(pal.on_surface_variant, 120);
-                            ui.visuals_mut().widgets.active.bg_fill = pal.primary;
-                            ui.spacing_mut().slider_width = (card_w - 44.0 - 16.0).max(120.0);
-                            ui.add(
-                                egui::Slider::new(&mut target, 0..=total - 1)
-                                    .show_value(false)
-                                    .trailing_fill(true),
-                            );
-                        });
-                        if target != previous {
-                            self.page_picker_page = target;
-                            self.page_picker_input = (target + 1).to_string();
+                    );
+                });
+                let parsed = self
+                    .page_picker_input
+                    .trim()
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|n| (1..=total).contains(n));
+                let mut target = parsed.unwrap_or(self.page_picker_page + 1);
+                ui.add_space(10.);
+                ui.spacing_mut().slider_width = ui.available_width();
+                ui.visuals_mut().widgets.active.bg_fill = pal.primary;
+                ui.visuals_mut().widgets.inactive.bg_fill = pal.outline_variant;
+                ui.visuals_mut().widgets.inactive.fg_stroke.color = pal.primary;
+                ui.visuals_mut().selection.bg_fill = pal.primary;
+                if ui
+                    .add(
+                        egui::Slider::new(&mut target, 1..=total)
+                            .show_value(false)
+                            .trailing_fill(true),
+                    )
+                    .changed()
+                {
+                    self.page_picker_input = target.to_string();
+                }
+                if total > 1 {
+                    ui.horizontal(|ui| {
+                        if ui_theme::m3_button(
+                            ui,
+                            pal,
+                            ButtonKind::Text,
+                            desktop::tr("İlk sayfa", "First page"),
+                            None,
+                            true,
+                        )
+                        .clicked()
+                        {
+                            self.page_picker_input = "1".into();
                         }
-                        ui.add_space(10.0);
-                        ui.horizontal(|ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui_theme::m3_button(
                                 ui,
                                 pal,
-                                ButtonKind::Tonal,
-                                &crate::trf!("İlk", "First"),
+                                ButtonKind::Text,
+                                desktop::tr("Son sayfa", "Last page"),
                                 None,
-                                total > 1,
+                                true,
                             )
                             .clicked()
                             {
-                                jump = Some(0);
+                                self.page_picker_input = total.to_string();
                             }
-                            if ui_theme::m3_button(
-                                ui,
-                                pal,
-                                ButtonKind::Tonal,
-                                &crate::trf!("Son", "Last"),
-                                None,
-                                total > 1,
-                            )
-                            .clicked()
-                            {
-                                jump = Some(total - 1);
-                            }
-                            ui.add_space(4.0);
-                            egui::Frame::none()
-                                .fill(pal.surface_container)
-                                .rounding(egui::Rounding::same(9.0))
-                                .stroke(egui::Stroke::new(1.0, pal.outline_variant))
-                                .inner_margin(egui::Margin::symmetric(9.0, 5.0))
-                                .show(ui, |ui| {
-                                    ui.add(
-                                        egui::TextEdit::singleline(&mut self.page_picker_input)
-                                            .frame(false)
-                                            .desired_width(46.0)
-                                            .hint_text(format!("1-{total}")),
-                                    );
-                                });
-                            ui.label(
-                                egui::RichText::new(format!("/ {total}"))
-                                    .font(ui_theme::font_regular(12.5))
-                                    .color(pal.on_surface_variant),
-                            );
-                        });
-                        let parsed = self
-                            .page_picker_input
-                            .trim()
-                            .parse::<usize>()
-                            .ok()
-                            .filter(|&page| (1..=total).contains(&page));
-                        if parsed.is_none() {
-                            ui.add_space(4.0);
-                            ui.label(
-                                egui::RichText::new(crate::trf!(
-                                    "1 ile {} arasında bir sayfa girin.",
-                                    "Enter a page between 1 and {}.",
-                                    total
-                                ))
-                                .font(ui_theme::font_regular(11.5))
-                                .color(pal.error),
-                            );
-                        }
-                        ui.add_space(14.0);
-                        ui.horizontal(|ui| {
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui_theme::m3_button(
-                                        ui,
-                                        pal,
-                                        ButtonKind::Filled,
-                                        &crate::trf!("Git", "Go"),
-                                        Some(Icon::ArrowRight),
-                                        parsed.is_some(),
-                                    )
-                                    .clicked()
-                                    {
-                                        jump = parsed.map(|page| page - 1);
-                                    }
-                                    ui.add_space(6.0);
-                                    if ui_theme::m3_button(
-                                        ui,
-                                        pal,
-                                        ButtonKind::Tonal,
-                                        &crate::trf!("Vazgeç", "Cancel"),
-                                        None,
-                                        true,
-                                    )
-                                    .clicked()
-                                    {
-                                        close = true;
-                                    }
-                                },
-                            );
                         });
                     });
-            });
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            close = true;
-        }
-        if jump.is_none()
-            && !close
-            && ctx.input(|i| i.key_pressed(egui::Key::Enter))
-        {
-            if let Ok(page) = self.page_picker_input.trim().parse::<usize>() {
-                if (1..=total).contains(&page) {
-                    jump = Some(page - 1);
                 }
+                let valid = self
+                    .page_picker_input
+                    .trim()
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|n| (1..=total).contains(n));
+                if let Some(n) = valid {
+                    self.page_picker_page = n - 1;
+                }
+                if valid.is_none() {
+                    ui.colored_label(
+                        pal.error,
+                        crate::trf!(
+                            "1 ile {total} arasında bir sayfa girin.",
+                            "Enter a page between 1 and {total}."
+                        ),
+                    );
+                }
+                let (go, back) = modal::actions(
+                    ui,
+                    pal,
+                    desktop::tr("Sayfaya git", "Go to page"),
+                    ButtonKind::Filled,
+                    valid.is_some(),
+                );
+                if go || submitted {
+                    jump = valid.map(|n| n - 1);
+                }
+                cancel = back;
+            },
+        );
+        if dismiss || cancel || jump.is_some() {
+            modal::dismiss(ctx);
+            self.page_picker_open = false;
+            if let Some(page) = jump.filter(|_| !dismiss && !cancel) {
+                self.jump_to_page(ctx, page);
             }
-        }
-        if let Some(page) = jump {
-            self.page_picker_open = false;
-            self.jump_to_page(ctx, page);
-        } else if close {
-            self.page_picker_open = false;
         }
     }
 
@@ -5671,17 +5205,24 @@ impl ReaderApp {
         let Some(confirm) = self.download_confirm.clone() else {
             return;
         };
-        let (title, message, confirm_label) = match &confirm {
+        let (title, item, message, confirm_label) = match &confirm {
             DeleteConfirm::One(manga, chapter) => (
-                crate::i18n::t("İndirilen bölümü sil").to_string(),
-                crate::trf!("\"{manga}\" — {chapter} cihazdan silinsin mi?", "Delete \"{manga}\" — {chapter} from this device?"),
+                crate::i18n::t("İndirilen bölümü sil"),
+                Some(format!("{manga} · {chapter}")),
+                desktop::tr(
+                    "Bu bölümün CBZ dosyası cihazdan silinir.",
+                    "This removes the chapter’s CBZ file from this device.",
+                )
+                .to_owned(),
                 crate::i18n::t("Sil"),
             ),
             DeleteConfirm::All => {
-                let count = self.downloaded.len() + self.download_errors.len();
+                let count = self.downloaded.len();
+                let errors = self.download_errors.len();
                 (
-                    crate::i18n::t("Tüm indirilenleri sil").to_string(),
-                    crate::trf!("{count} kayıt silinsin mi? İndirilen CBZ dosyaları diskten kaldırılacak.", "Delete {count} entries? Downloaded CBZ files will be removed from disk."),
+                    crate::i18n::t("Tüm indirilenleri sil"),
+                    None,
+                    crate::trf!("Silinecek CBZ dosyaları: {count}. Temizlenecek başarısız indirmeler: {errors}.", "CBZ files to delete from this device: {count}\nFailed downloads to clear: {errors}"),
                     crate::i18n::t("Tümünü sil"),
                 )
             }
@@ -5689,99 +5230,28 @@ impl ReaderApp {
                 let count = self
                     .downloaded
                     .keys()
-                    .filter(|(entry_manga, _)| entry_manga == manga)
+                    .filter(|(name, _)| name == manga)
                     .count();
                 (
-                    crate::i18n::t("İndirilen bölümleri sil").to_string(),
-                    crate::trf!("\"{manga}\" için indirilen {count} bölüm cihazdan silinsin mi? CBZ dosyaları diskten kaldırılacak.", "Delete {count} downloaded chapters for \"{manga}\" from this device? CBZ files will be removed from disk."),
+                    crate::i18n::t("İndirilen bölümleri sil"),
+                    Some(manga.clone()),
+                    crate::trf!(
+                        "Cihazdan silinecek CBZ dosyaları: {count}",
+                        "Chapter files to delete from this device: {count}"
+                    ),
                     crate::i18n::t("Tümünü sil"),
                 )
             }
         };
-        let mut close = false;
-        let mut confirmed = false;
-        egui::Area::new(egui::Id::new("dl_confirm_backdrop"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(ctx.screen_rect().min)
-            .show(ctx, |ui| {
-                let (rect, response) =
-                    ui.allocate_exact_size(ctx.screen_rect().size(), egui::Sense::click());
-                ui.painter()
-                    .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(150));
-                if response.clicked() {
-                    close = true;
-                }
-            });
-        let card_w = 380.0_f32.min(ctx.screen_rect().width() - 32.0);
-        egui::Area::new(egui::Id::new("dl_confirm_card"))
-            .order(egui::Order::Foreground)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .show(ctx, |ui| {
-                egui::Frame::none()
-                    .fill(pal.surface_high)
-                    .rounding(egui::Rounding::same(24.0))
-                    .stroke(egui::Stroke::new(1.0, pal.outline_variant))
-                    .shadow(egui::epaint::Shadow {
-                        offset: egui::vec2(0.0, 8.0),
-                        blur: 28.0,
-                        spread: 0.0,
-                        color: egui::Color32::from_black_alpha(140),
-                    })
-                    .inner_margin(egui::Margin::same(22.0))
-                    .show(ui, |ui| {
-                        ui.set_width(card_w - 44.0);
-                        ui.label(
-                            egui::RichText::new(&title)
-                                .font(ui_theme::font_bold(19.0))
-                                .color(pal.on_surface),
-                        );
-                        ui.add_space(8.0);
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(&message)
-                                    .font(ui_theme::font_regular(13.5))
-                                    .color(pal.on_surface_variant),
-                            )
-                            .wrap(),
-                        );
-                        ui.add_space(18.0);
-                        ui.horizontal(|ui| {
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui_theme::m3_button(
-                                        ui,
-                                        pal,
-                                        ButtonKind::Error,
-                                        confirm_label,
-                                        Some(Icon::Trash),
-                                        true,
-                                    )
-                                    .clicked()
-                                    {
-                                        confirmed = true;
-                                    }
-                                    ui.add_space(6.0);
-                                    if ui_theme::m3_button(
-                                        ui,
-                                        pal,
-                                        ButtonKind::Tonal,
-                                        crate::i18n::t("Vazgeç"),
-                                        None,
-                                        true,
-                                    )
-                                    .clicked()
-                                    {
-                                        close = true;
-                                    }
-                                },
-                            );
-                        });
-                    });
-            });
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            close = true;
-        }
+        let (confirmed, mut close) = modal::confirm(
+            ctx,
+            pal,
+            "delete-download",
+            title,
+            item.as_deref(),
+            &message,
+            confirm_label,
+        );
         if confirmed {
             match &confirm {
                 DeleteConfirm::One(manga, chapter) => {
@@ -6216,123 +5686,85 @@ impl ReaderApp {
             HistoryDelete::All => crate::i18n::t("Tüm geçmişi sil"),
             _ => tr("Okuma kaydını sil", "Remove reading activity"),
         };
-        let mut close = false;
-        let mut confirmed = false;
-        egui::Area::new(egui::Id::new("hist_confirm_backdrop"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(ctx.screen_rect().min)
-            .show(ctx, |ui| {
-                let (rect, response) =
-                    ui.allocate_exact_size(ctx.screen_rect().size(), egui::Sense::click());
-                ui.painter()
-                    .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(150));
-                if response.clicked() {
-                    close = true;
+        let mut decision = (false, false);
+        let mut close = modal::show(ctx, "history-remove", pal, 490., title, |ui, _| {
+            let confirm_label = match &confirm {
+                HistoryDelete::All => {
+                    let count = self.progress.entries.len();
+                    modal::description(ui, pal, &crate::trf!("{count} okuma kaydı silinecek. Kitaplık ve indirilenler kalır.", "Delete all {count} reading records and saved history details? Library entries and downloads stay."));
+                    crate::i18n::t("Tümünü sil")
                 }
-            });
-        let card_w = 492.0_f32.min(ctx.screen_rect().width() - 32.0);
-        egui::Area::new(egui::Id::new("hist_confirm_card"))
-            .order(egui::Order::Foreground)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .show(ctx, |ui| {
-                egui::Frame::none()
-                    .fill(pal.surface_high)
-                    .rounding(egui::Rounding::same(24.0))
-                    .stroke(egui::Stroke::new(1.0, pal.outline_variant))
-                    .shadow(egui::epaint::Shadow {
-                        offset: egui::vec2(0.0, 8.0),
-                        blur: 28.0,
-                        spread: 0.0,
-                        color: egui::Color32::from_black_alpha(140),
-                    })
-                    .inner_margin(egui::Margin::same(22.0))
-                    .show(ui, |ui| {
-                        ui.set_width(card_w - 44.0);
-                        ui.label(
-                            egui::RichText::new(title)
-                                .font(ui_theme::font_bold(19.0))
-                                .color(pal.on_surface),
+                HistoryDelete::One(name, chapter) | HistoryDelete::Series(name, chapter, _) => {
+                    modal::subject(ui, pal, name);
+                    let mut scope = match confirm {
+                        HistoryDelete::One(..) => 0,
+                        HistoryDelete::Series(_, _, false) => 1,
+                        _ => 2,
+                    };
+                    let count = self
+                        .progress
+                        .entries
+                        .keys()
+                        .filter(|(m, _)| m == name)
+                        .count();
+                    let labels = [
+                        crate::trf!("Yalnız bu bölüm · {chapter}", "{chapter} only"),
+                        crate::trf!(
+                            "Bu serinin geçmişi ({count})",
+                            "All chapters in history ({count})"
+                        ),
+                        tr("Bu seriyi unut", "Forget this series").to_owned(),
+                    ];
+                    for (index, label) in labels.iter().enumerate() {
+                        if modal::choice(ui, pal, label, scope == index) {
+                            scope = index;
+                        }
+                    }
+                    choice = if scope == 0 {
+                        HistoryDelete::One(name.clone(), chapter.clone())
+                    } else {
+                        HistoryDelete::Series(name.clone(), chapter.clone(), scope == 2)
+                    };
+                    ui.add_space(8.);
+                    if scope == 2 {
+                        let n = self.downloaded.keys().filter(|(m, _)| m == name).count();
+                        modal::paragraph(ui, pal.error, &crate::trf!("Geçmiş, çevrimiçi kitaplık kaydı, kapak, geçici veriler ve bu klasördeki indirilen bölümler ({n}) silinir.", "Deletes history, the online library entry, cached cover, partial downloads and all downloads with this title in the current folder ({n})."));
+                        modal::description(
+                            ui,
+                            pal,
+                            tr(
+                                "Yerel kitaplar ve diğer klasörler korunur.",
+                                "Original local books and other folders stay untouched.",
+                            ),
                         );
-                        ui.add_space(8.0);
-                        let confirm_label = match &confirm {
-                            HistoryDelete::All => {
-                                let count = self.progress.entries.len();
-                                ui.label(crate::trf!("{count} okuma kaydı silinecek. Kitaplık ve indirilenler kalır.", "Delete all {count} reading records and saved history details? Library entries and downloads stay."));
-                                crate::i18n::t("Tümünü sil")
-                            }
-                            HistoryDelete::One(name,chapter) | HistoryDelete::Series(name,chapter,_) => {
-                                ui.label(egui::RichText::new(name).font(ui_theme::font_medium(15.)).color(pal.primary));
-                                ui.add_space(6.);
-                                let mut scope = match confirm { HistoryDelete::One(..) => 0, HistoryDelete::Series(_,_,false) => 1, _=>2 };
-                                let count = self.progress.entries.keys().filter(|(m,_)| m==name).count();
-                                ui.spacing_mut().item_spacing.y = 8.;
-                                ui.spacing_mut().interact_size.y = 23.;
-                                let widgets = &mut ui.visuals_mut().widgets;
-                                for state in [&mut widgets.inactive, &mut widgets.hovered, &mut widgets.active] {
-                                    state.bg_stroke = egui::Stroke::new(1.4, pal.on_surface_variant);
-                                    state.fg_stroke.color = pal.primary;
-                                }
-                                ui.radio_value(&mut scope,0,crate::trf!("Yalnız bu bölüm · {chapter}", "This chapter only · {chapter}"));
-                                ui.radio_value(&mut scope,1,crate::trf!("Bu serinin geçmişi ({count})","All history for this series ({count})"));
-                                ui.radio_value(&mut scope,2,tr("Bu seriyi unut","Forget this series"));
-                                choice = if scope == 0 {HistoryDelete::One(name.clone(),chapter.clone())}
-                                    else { HistoryDelete::Series(name.clone(),chapter.clone(),scope==2) };
-                                ui.add_space(8.);
-                                if scope==2 {
-                                    let n=self.downloaded.keys().filter(|(m,_)| m==name).count();
-                                    ui.colored_label(pal.error, crate::trf!("Geçmiş, çevrimiçi kitaplık kaydı, kapak, geçici veriler ve bu klasördeki indirilen bölümler ({n}) silinir.", "Deletes history, the online library entry, cached cover, partial downloads and all downloaded chapters with this title in the current folder ({n})."));
-                                    ui.label(tr("Yerel kitaplar ve diğer klasörler korunur.","Original local books and other folders stay untouched."));
-                                    tr("Seriyi unut","Forget series")
-                                } else {
-                                    ui.label(tr("Okuma ilerlemesi silinir. Kitaplık ve indirilenler kalır.","Removes saved progress. Library entries and downloads stay."));
-                                    crate::i18n::t("Sil")
-                                }
-                            }
-                        };
-                        if let Some(error)=&self.history_error {ui.colored_label(pal.error,error);}
-                        ui.add_space(18.0);
-                        ui.horizontal(|ui| {
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui_theme::m3_button(
-                                        ui,
-                                        pal,
-                                        ButtonKind::Error,
-                                        confirm_label,
-                                        Some(Icon::Trash),
-                                        true,
-                                    )
-                                    .clicked()
-                                    {
-                                        confirmed = true;
-                                    }
-                                    ui.add_space(6.0);
-                                    if ui_theme::m3_button(
-                                        ui,
-                                        pal,
-                                        ButtonKind::Tonal,
-                                        crate::i18n::t("Vazgeç"),
-                                        None,
-                                        true,
-                                    )
-                                    .clicked()
-                                    {
-                                        close = true;
-                                    }
-                                },
-                            );
-                        });
-                    });
-            });
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            close = true;
-        }
-        if confirmed {
+                        tr("Seriyi unut", "Forget series")
+                    } else {
+                        modal::description(
+                            ui,
+                            pal,
+                            tr(
+                                "Okuma ilerlemesi silinir. Kitaplık ve indirilenler kalır.",
+                                "Removes reading history and progress. Your library and downloads stay on this device.",
+                            ),
+                        );
+                        crate::i18n::t("Sil")
+                    }
+                }
+            };
+            if let Some(error) = &self.history_error {
+                ui.colored_label(pal.error, error);
+            }
+            decision = modal::actions(ui, pal, confirm_label, ButtonKind::Error, true);
+        });
+        close |= decision.1;
+        if decision.0 && !close {
             self.history_error = self.erase_history(&choice).err();
             close = self.history_error.is_none();
         }
-        self.history_confirm = if close {None} else {Some(choice)};
+        if close {
+            modal::dismiss(ctx);
+        }
+        self.history_confirm = if close { None } else { Some(choice) };
     }
 
     fn handle_keys(&mut self, ctx: &egui::Context) {
@@ -7540,13 +6972,20 @@ impl ReaderApp {
             self.mark_error = self.mark_chapter(manga_idx, index, read).err().map(|e| e.to_string());
         }
         if let Some(error) = self.mark_error.clone() {
-            egui::Window::new(crate::trf!("İlerleme kaydedilemedi", "Could not save progress"))
-                .collapsible(false).resizable(false).show(ctx, |ui| {
-                    ui.label(error);
-                    if ui.button(crate::trf!("Kapat", "Close")).clicked() {
-                        self.mark_error = None;
-                    }
+            let mut done = false;
+            let cancel = modal::show(ctx, "mark-error", &pal, 440.,
+                desktop::tr("İlerleme kaydedilemedi", "Could not save progress"), |ui,_| {
+                    modal::description(ui, &pal, &error);
+                    ui.add_space(16.);
+                    modal::footer(ui, |ui| {
+                        done = ui_theme::m3_button(ui, &pal, ButtonKind::Filled,
+                            desktop::tr("Tamam", "OK"), None, true).clicked();
+                    });
                 });
+            if cancel || done {
+                self.mark_error = None;
+                modal::dismiss(ctx);
+            }
         }
         let desktop::DetailActions { mark: _, open: open_request, download: download_request, delete: delete_chapter_request,
             add: add_library, remove: remove_library, delete_all: delete_all_downloads,
@@ -11394,11 +10833,11 @@ impl ReaderApp {
         ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(left));
     }
 
-    fn reader_pages_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    fn reader_pages_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, paused: bool) {
         let mut nav = 0;
         let avail = ui.available_size();
         if self.reading_mode == ReadingMode::Webtoon {
-            self.reader_webtoon_ui(ui, ctx);
+            self.reader_webtoon_ui(ui, ctx, paused);
             self.reader_notice_ui(ui);
             return;
         }
@@ -11410,6 +10849,7 @@ impl ReaderApp {
                 let scale = (avail.x / wf).min(1.5);
                 let size = egui::vec2(wf * scale, hf * scale);
                 let key_scroll = ctx.input(|i| {
+                    if paused { return 0.; }
                     let bindings = &self.settings.key_bindings;
                     let mut direction = 0.0f32;
                     if bindings.any_down(i, BindAction::ScrollDown) {
@@ -13404,8 +12844,9 @@ impl eframe::App for ReaderApp {
         if ctx.input(|i| !i.events.is_empty()) {
             touch_ui_activity();
         }
-        if self.backup_dialog(ctx) {
-            return;
+        let blocked = modal::begin(ctx, self.settings.reduce_motion);
+        if blocked {
+            ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F));
         }
         let dropped_paths: Vec<PathBuf> = ctx.input(|i| {
             i.raw
@@ -13414,7 +12855,8 @@ impl eframe::App for ReaderApp {
                 .filter_map(|file| file.path.clone())
                 .collect()
         });
-        if !dropped_paths.is_empty() && !self.local_picker.as_ref().is_some_and(|p| p.backup) {
+        let allow_drop = self.local_picker.as_ref().map_or(!blocked, |p| !p.backup) && !self.captcha.is_active();
+        if allow_drop && !dropped_paths.is_empty() {
             if let Err(error) = self.add_local_paths(ctx, dropped_paths) {
                 self.library_error = Some(error);
             }
@@ -13501,7 +12943,7 @@ impl eframe::App for ReaderApp {
         if !(self.tab == Tab::More && self.more_page == MorePage::Settings) {
             self.key_capture = None;
         }
-        let captcha_active = self.captcha.is_active();
+        let captcha_active = self.captcha.ui(ctx, &self.pal());
         let translation_dialog_open = {
             #[cfg(translation)]
             {
@@ -13516,7 +12958,8 @@ impl eframe::App for ReaderApp {
             self.desktop_nav(ctx, captcha_active);
         }
         if self.reader_open {
-            if !captcha_active && !self.page_picker_open && !translation_dialog_open {
+            let paused = blocked || captcha_active || self.page_picker_open || translation_dialog_open;
+            if !paused {
                 self.handle_keys(ctx);
             }
             if self.reader_open {
@@ -13538,11 +12981,11 @@ impl eframe::App for ReaderApp {
                             .fill(egui::Color32::from_rgb(8, 8, 10))
                             .inner_margin(egui::Margin::same(0.0)),
                     )
-                    .show(ctx, |ui| self.reader_pages_ui(ui, ctx));
+                    .show(ctx, |ui| self.reader_pages_ui(ui, ctx, paused || self.page_picker_open));
                 self.fullscreen_bars(ctx, &reader_pal);
             }
             if self.reader_open && self.page_picker_open {
-                self.page_picker_dialog(ctx, &Palette::mihon_dark());
+                self.page_picker_dialog(ctx, &self.reader_pal());
             }
         }
         if !self.reader_open {
@@ -13610,7 +13053,7 @@ impl eframe::App for ReaderApp {
             let pal = self.pal();
             self.translation_delete_dialog(ctx, &pal);
         }
-        if !ctx.input(|i| i.raw.hovered_files.is_empty()) {
+        if allow_drop && !ctx.input(|i| i.raw.hovered_files.is_empty()) {
             let pal = self.pal();
             let screen = ctx.screen_rect();
             let painter = ctx.layer_painter(egui::LayerId::new(
@@ -13640,8 +13083,9 @@ impl eframe::App for ReaderApp {
                 pal.on_surface_variant,
             );
         }
-        self.captcha.ui(ctx);
         self.local_picker_ui(ctx);
+        self.backup_dialog(ctx);
+        modal::finish(ctx);
         trim_covers(&mut self.cover_textures, ctx.cumulative_pass_nr());
     }
 }

@@ -331,14 +331,14 @@ impl ReaderApp {
         }
     }
 
-    pub(super) fn backup_dialog(&mut self, ctx: &egui::Context) -> bool {
+    pub(super) fn backup_dialog(&mut self, ctx: &egui::Context) {
         if let Some(worker) = &self.backup.worker {
             if ctx.input(|i| i.viewport().close_requested()) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             }
             let result = match worker.try_recv() {
                 Ok(r) => r,
-                Err(mpsc::TryRecvError::Empty) => return false,
+                Err(mpsc::TryRecvError::Empty) => return,
                 Err(e) => Err(e.to_string()),
             };
             self.backup.worker = None;
@@ -359,42 +359,74 @@ impl ReaderApp {
             }
         }
         let Some(data) = &self.backup.preview else {
-            return false;
+            return;
         };
-        egui::CentralPanel::default().show(ctx, |_| {});
-        let mut cancel = ctx.input(|i| settings::pressed_once(i, egui::Key::Escape));
-        let mut restore = false;
+        let mut decision = (false, false);
         let p = self.pal();
-        egui::Window::new(tr("Yedeği incele", "Review backup"))
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .collapsible(false)
-            .resizable(false)
-            .frame(egui::Frame::window(&ctx.style()).inner_margin(egui::Margin::same(20.)))
-            .default_width(420.)
-            .show(ctx, |ui| {
-                ui.set_width((ctx.screen_rect().width() - 80.).clamp(220., 420.));
-                ui.add_space(8.);
-                ui.label(crate::trf!(
-                    "Yeni kitaplık öğeleri: {}",
-                    "New library titles: {}",
-                    data.library.len()
-                ));
-                ui.label(crate::trf!(
-                    "Yeni bölüm kayıtları: {}",
-                    "New chapter records: {}",
-                    data.progress.entries.len()
-                ));
-                if !data.history.is_empty() {
-                    ui.label(crate::trf!(
-                        "Yeni geçmiş kaynakları: {}",
-                        "New history sources: {}",
-                        data.history.len()
-                    ));
+        let dismiss = modal::show(
+            ctx,
+            "restore",
+            &p,
+            474.,
+            tr("Yedeği incele", "Review backup"),
+            |ui, _| {
+                let additions = !data.library.is_empty()
+                    || !data.progress.entries.is_empty()
+                    || !data.history.is_empty();
+                if additions {
+                    modal::description(
+                        ui,
+                        &p,
+                        tr(
+                            "Mevcut kayıtlar korunur.",
+                            "Existing titles and reading positions are kept.",
+                        ),
+                    );
+                    ui.add_space(12.);
+                    for (label, count) in [
+                        (
+                            tr("Yeni kitaplık öğeleri", "New library titles"),
+                            data.library.len(),
+                        ),
+                        (
+                            tr("Yeni bölüm kayıtları", "New chapter records"),
+                            data.progress.entries.len(),
+                        ),
+                        (
+                            tr("Yeni geçmiş kaynakları", "New history sources"),
+                            data.history.len(),
+                        ),
+                    ] {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(label)
+                                    .font(ui_theme::font_regular(15.))
+                                    .color(p.on_surface),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.label(
+                                        egui::RichText::new(count.to_string())
+                                            .font(ui_theme::font_medium(15.))
+                                            .color(p.on_surface),
+                                    );
+                                },
+                            );
+                        });
+                    }
+                } else {
+                    modal::description(
+                        ui,
+                        &p,
+                        tr(
+                            "Eklenecek yeni kitap veya okuma kaydı yok.",
+                            "No new titles or reading activity to add.",
+                        ),
+                    );
                 }
-                ui.label(tr(
-                    "Mevcut kayıtlar korunur.",
-                    "Existing titles and reading positions are kept.",
-                ));
+                ui.add_space(10.);
+                ui_theme::divider(ui, &p);
                 if !self.backup.conflicts.is_empty() {
                     ui.colored_label(
                         p.error,
@@ -408,13 +440,17 @@ impl ReaderApp {
                 }
                 ui.add_space(8.);
                 ui.horizontal(|ui| {
-                    ui_theme::toggle_switch(ui, &p, &mut self.backup.preferences);
                     ui.label(tr("Geçerli ayarları değiştir", "Replace current settings"));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui_theme::toggle_switch(ui, &p, &mut self.backup.preferences);
+                    });
                 });
                 if !data.paths.is_empty() {
                     ui.horizontal(|ui| {
-                        ui_theme::toggle_switch(ui, &p, &mut self.backup.paths);
                         ui.label(tr("Yerel yolları ekle", "Add local paths"));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui_theme::toggle_switch(ui, &p, &mut self.backup.paths);
+                        });
                     });
                     egui::ScrollArea::vertical()
                         .max_height(120.)
@@ -424,30 +460,22 @@ impl ReaderApp {
                             }
                         });
                 }
-                ui.add_space(12.);
-                let changed = !data.library.is_empty()
-                    || !data.progress.entries.is_empty()
-                    || !data.history.is_empty()
-                    || self.backup.preferences
-                    || self.backup.paths;
-                ui.horizontal(|ui| {
-                    restore = m3_button(
-                        ui,
-                        &p,
-                        ButtonKind::Filled,
-                        tr("Geri yükle", "Restore"),
-                        None,
-                        changed,
-                    )
-                    .clicked();
-                    cancel |=
-                        m3_button(ui, &p, ButtonKind::Text, tr("Vazgeç", "Cancel"), None, true)
-                            .clicked();
-                });
-            });
-        if cancel {
+                let changed = additions || self.backup.preferences || self.backup.paths;
+                decision = modal::actions(
+                    ui,
+                    &p,
+                    tr("Geri yükle", "Restore"),
+                    ButtonKind::Filled,
+                    changed,
+                );
+            },
+        );
+        if dismiss || decision.0 || decision.1 {
+            modal::dismiss(ctx);
+        }
+        if dismiss || decision.1 {
             self.backup.preview = None;
-        } else if restore {
+        } else if decision.0 {
             let data = self.backup.preview.take().unwrap();
             let result = self.restore_backup(ctx, data);
             self.reload_library(ctx);
@@ -459,7 +487,6 @@ impl ReaderApp {
                 )),
             });
         }
-        true
     }
 
     // Each file is replaced atomically. Publish each change only after its write succeeds,
