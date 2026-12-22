@@ -51,7 +51,7 @@ Edge, Chrome, Chromium or Brave must be installed (launched hidden/off-screen on
 - **Reading languages**, **custom download folder** with verified moves, and **Forget series** cleanup in Settings.
 - Android APK/JAR extensions via embedded Suwayomi/AndroidCompat bridge and bundled JRE (Windows and Linux).
 - Browse/search across sources, catalog install/update/remove, cached extension icons and cover fallbacks.
-- LTR, RTL and continuous Webtoon reader; zoom, fit width, keyboard shortcuts, reading progress.
+- LTR, RTL and continuous Webtoon reader; fullscreen (F11), zoom, fit width, keyboard shortcuts, reading progress.
 - **Page jump:** clicking the page counter in the Classic reader top bar or the Desktop page chip opens a page
   picker (slider, page number field, First/Last/Go). Works in paged and Webtoon modes; Webtoon opens the
   chosen page directly.

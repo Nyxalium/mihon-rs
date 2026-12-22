@@ -1000,6 +1000,9 @@ const EXTENSION_ICON_RETRY_AFTER_MS: u64 = 60_000;
 const WEBTOON_ZOOM_MIN: f32 = 0.30;
 const WEBTOON_ZOOM_MAX: f32 = 1.0;
 const WEBTOON_ZOOM_STEP: f32 = 0.05;
+/// Heights of the reader's bars.
+const READER_HEADER: f32 = 54.0;
+const READER_FOOTER: f32 = 50.0;
 const WEBTOON_ZOOM_DEFAULT: f32 = 0.80;
 /// Pixels per second scrolled while a bound scroll-up/down key is held down.
 const KEY_SCROLL_SPEED: f32 = 950.0;
@@ -1125,6 +1128,7 @@ enum ExtMsg {
 }
 
 mod feeds;
+mod fullscreen;
 mod desktop;
 mod storage;
 mod privacy;
@@ -1170,6 +1174,7 @@ struct ReaderApp {
     tab: Tab,
     more_page: MorePage,
     reader_open: bool,
+    fullscreen: fullscreen::Fullscreen,
     library_search_open: bool,
     library_sort: LibrarySort,
     dark_theme: bool,
@@ -1395,6 +1400,7 @@ impl ReaderApp {
             tab: Tab::Library,
             more_page: MorePage::Root,
             reader_open: false,
+            fullscreen: Default::default(),
             library_search_open: false,
             library_sort: saved_sort,
             dark_theme: saved_dark,
@@ -6239,9 +6245,16 @@ impl ReaderApp {
         if ctx.memory(|m| m.focused()).is_some() {
             return;
         }
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.reader_open = false;
+        if ctx.input(|i| settings::pressed_once(i, egui::Key::Escape)) {
+            if self.fullscreen.on {
+                self.set_fullscreen(ctx, false);
+            } else {
+                self.reader_open = false;
+            }
             return;
+        }
+        if ctx.input(|i| settings::pressed_once(i, egui::Key::F11)) && !self.settings.key_bindings.owns_key(egui::Key::F11) {
+            self.set_fullscreen(ctx, !self.fullscreen.on);
         }
         let (next_ch, prev_ch) = ctx.input(|i| {
             (
@@ -6281,6 +6294,7 @@ impl ReaderApp {
             return;
         }
         let bindings = self.settings.key_bindings.clone();
+        let last_page = self.page.saturating_add(1) >= self.chapter().map_or(0, |c| c.pages.len());
         let (
             right,
             left,
@@ -6294,12 +6308,13 @@ impl ReaderApp {
             scroll_up_pressed,
         ) = ctx.input(|i| {
             let free = |key: egui::Key| !bindings.owns_key(key);
+            let turn = |key| if last_page { settings::pressed_once(i, key) } else { i.key_pressed(key) };
             (
-                i.key_pressed(egui::Key::ArrowRight) && free(egui::Key::ArrowRight),
-                i.key_pressed(egui::Key::ArrowLeft) && free(egui::Key::ArrowLeft),
-                i.key_pressed(egui::Key::PageDown) && free(egui::Key::PageDown),
+                turn(egui::Key::ArrowRight) && free(egui::Key::ArrowRight),
+                turn(egui::Key::ArrowLeft) && free(egui::Key::ArrowLeft),
+                turn(egui::Key::PageDown) && free(egui::Key::PageDown),
                 i.key_pressed(egui::Key::PageUp) && free(egui::Key::PageUp),
-                i.key_pressed(egui::Key::Space) && free(egui::Key::Space),
+                turn(egui::Key::Space) && free(egui::Key::Space),
                 i.key_pressed(egui::Key::Home) && free(egui::Key::Home),
                 i.key_pressed(egui::Key::End) && free(egui::Key::End),
                 i.key_pressed(egui::Key::F) && free(egui::Key::F),
@@ -6326,9 +6341,7 @@ impl ReaderApp {
         } else {
             page_prev || scroll_up_pressed
         };
-        let last_page = self.page + 1 >= self.chapter().map_or(0, |c| c.pages.len());
-        // A held key stops at the end instead of running through the following chapters.
-        if next_key && (!last_page || fresh_key_press(ctx)) {
+        if next_key {
             self.next_page(ctx);
         }
         if prev_key {
@@ -10966,6 +10979,26 @@ impl ReaderApp {
 
     // ==================================================================== Reader
 
+    fn reader_header(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, pal: &Palette) {
+        let rect = ui.max_rect();
+        ui_theme::paint_hairline(ui.painter(), rect.left_bottom(), rect.right_bottom(), pal);
+        if self.settings.desktop {
+            self.desktop_reader_header(ui, ctx, pal);
+        } else {
+            self.reader_top_bar_ui(ui, ctx);
+        }
+    }
+
+    fn reader_footer(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, pal: &Palette) {
+        let rect = ui.max_rect();
+        ui_theme::paint_hairline(ui.painter(), rect.left_top(), rect.right_top(), pal);
+        if self.settings.desktop {
+            self.desktop_reader_tools(ui, ctx, pal);
+        } else {
+            self.reader_bottom_bar_ui(ui, ctx);
+        }
+    }
+
     fn reader_top_bar_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let pal = Palette::mihon_dark();
         let chapter_title = self
@@ -11056,6 +11089,7 @@ impl ReaderApp {
                 if ui_theme::icon_button(ui, &pal, Icon::Close, crate::i18n::t("Okuyucuyu kapat (Esc)")).clicked() {
                     close = true;
                 }
+                self.fullscreen_button(ui, ctx, &pal);
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.add_space(8.0);
                     if ui_theme::icon_button(ui, &pal, Icon::Back, crate::i18n::t("Geri (Esc)")).clicked() {
@@ -11063,6 +11097,7 @@ impl ReaderApp {
                     }
                     ui.add_space(4.0);
                     ui.vertical(|ui| {
+                        ui.add_space(8.0);
                         ui.add(
                             egui::Label::new(
                                 egui::RichText::new(if chapter_title.is_empty() {
@@ -11246,6 +11281,7 @@ impl ReaderApp {
         let avail = ui.available_size();
         if self.reading_mode == ReadingMode::Webtoon {
             self.reader_webtoon_ui(ui, ctx);
+            self.reader_notice_ui(ui);
             return;
         }
         let reverse = self.reading_mode == ReadingMode::Rtl;
@@ -11332,15 +11368,6 @@ impl ReaderApp {
             self.next_page(&ctx2);
         }
     }
-}
-
-/// True when a key went down in this frame rather than repeating while held.
-fn fresh_key_press(ctx: &egui::Context) -> bool {
-    ctx.input(|i| {
-        i.events.iter().any(|event| {
-            matches!(event, egui::Event::Key { pressed: true, repeat: false, .. })
-        })
-    })
 }
 
 fn no_newer_chapters() -> String {
@@ -13355,48 +13382,17 @@ impl eframe::App for ReaderApp {
             }
             if self.reader_open {
                 let reader_pal = self.reader_pal();
-                egui::TopBottomPanel::top("reader_top")
-                    .exact_height(54.0)
-                    .frame(
-                        egui::Frame::none()
-                            .fill(reader_pal.surface_container)
-                            .inner_margin(egui::Margin::same(0.0)),
-                    )
-                    .show(ctx, |ui| {
-                        let rect = ui.max_rect();
-                        ui_theme::paint_hairline(
-                            ui.painter(),
-                            rect.left_bottom(),
-                            rect.right_bottom(),
-                            &reader_pal,
-                        );
-                        if self.settings.desktop {
-                            self.desktop_reader_header(ui, ctx, &reader_pal);
-                        } else {
-                            self.reader_top_bar_ui(ui, ctx);
-                        }
-                    });
-                egui::TopBottomPanel::bottom("reader_bottom")
-                    .exact_height(50.0)
-                    .frame(
-                        egui::Frame::none()
-                            .fill(reader_pal.surface_container)
-                            .inner_margin(egui::Margin::same(0.0)),
-                    )
-                    .show(ctx, |ui| {
-                        let rect = ui.max_rect();
-                        ui_theme::paint_hairline(
-                            ui.painter(),
-                            rect.left_top(),
-                            rect.right_top(),
-                            &reader_pal,
-                        );
-                        if self.settings.desktop {
-                            self.desktop_reader_tools(ui, ctx, &reader_pal);
-                        } else {
-                            self.reader_bottom_bar_ui(ui, ctx);
-                        }
-                    });
+                if !self.fullscreen.on {
+                    let frame = egui::Frame::none().fill(reader_pal.surface_container);
+                    egui::TopBottomPanel::top("reader_top")
+                        .exact_height(READER_HEADER)
+                        .frame(frame)
+                        .show(ctx, |ui| self.reader_header(ui, ctx, &reader_pal));
+                    egui::TopBottomPanel::bottom("reader_bottom")
+                        .exact_height(READER_FOOTER)
+                        .frame(frame)
+                        .show(ctx, |ui| self.reader_footer(ui, ctx, &reader_pal));
+                }
                 egui::CentralPanel::default()
                     .frame(
                         egui::Frame::none()
@@ -13404,12 +13400,14 @@ impl eframe::App for ReaderApp {
                             .inner_margin(egui::Margin::same(0.0)),
                     )
                     .show(ctx, |ui| self.reader_pages_ui(ui, ctx));
+                self.fullscreen_bars(ctx, &reader_pal);
             }
             if self.reader_open && self.page_picker_open {
                 self.page_picker_dialog(ctx, &Palette::mihon_dark());
             }
         }
         if !self.reader_open {
+            self.set_fullscreen(ctx, false);
             let pal = self.pal();
             if !pal.desktop && self.show_bottom_nav() {
                 egui::TopBottomPanel::bottom("mihon_nav")
@@ -13828,6 +13826,19 @@ mod tests {
         log.set("E", "one", 1, 4);
         assert_eq!(fs::read_to_string(&file).unwrap(), "A\tone\t3\t12\t5\n");
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn another_key_does_not_turn_a_repeat_into_a_new_press() {
+        let mut input = egui::InputState::default();
+        for (key, repeat) in [(egui::Key::PageDown, true), (egui::Key::Escape, true),
+                              (egui::Key::F11, true), (egui::Key::A, false)] {
+            input.events.push(egui::Event::Key {
+                key, physical_key: None, pressed: true, repeat, modifiers: Default::default(),
+            });
+            assert_eq!(settings::pressed_once(&input, key), !repeat);
+        }
+        assert!(!settings::pressed_once(&input, egui::Key::PageDown));
     }
 
     #[test]

@@ -7,6 +7,14 @@ use crate::saved_file;
 use eframe::egui::{InputState, Key};
 use std::path::PathBuf;
 
+pub(crate) fn pressed_once(input: &InputState, bound: Key) -> bool {
+    input.events.iter().any(|event| {
+        matches!(event, eframe::egui::Event::Key {
+            key, pressed: true, repeat: false, ..
+        } if *key == bound)
+    })
+}
+
 pub const DEFAULT_DOWNLOAD_CONNECTIONS: usize = 8;
 pub const MAX_DOWNLOAD_CONNECTIONS: usize = 16;
 /// Number of chapters downloaded simultaneously (parallel chapter jobs).
@@ -135,19 +143,7 @@ impl KeyBindings {
 
     /// True when the action key was pressed this frame (initial press, not key-repeat).
     pub fn any_pressed_once(&self, input: &InputState, action: BindAction) -> bool {
-        self.keys(action).any(|bound| {
-            input.events.iter().any(|event| {
-                matches!(
-                    event,
-                    eframe::egui::Event::Key {
-                        key,
-                        pressed: true,
-                        repeat: false,
-                        ..
-                    } if *key == bound
-                )
-            })
-        })
+        self.keys(action).any(|key| pressed_once(input, key))
     }
 
     /// Assigns `key` to `(action, slot)` and clears the same key from every other slot so one
