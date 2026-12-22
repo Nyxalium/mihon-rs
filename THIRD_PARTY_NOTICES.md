@@ -91,6 +91,10 @@ Direct dependencies (check the linked crates for their transitive dependencies):
   (`%LOCALAPPDATA%\mihon-rs\translations\v1\` on Windows, `~/.local/share/mihon-rs/translations/v1/`
   or `$XDG_DATA_HOME/mihon-rs/translations/v1/` on Linux) and are scoped per downloads folder so
   folders with equally named chapters do not share translations.
+- **Bundled fallback font:** `translate-core/assets/NotoSans-Regular.ttf` (Noto Sans, Copyright
+  2018 The Noto Project Authors, SIL Open Font License 1.1; full license text in
+  `translate-core/assets/NotoSans-LICENSE.txt`) is embedded as the fallback rendering font when no
+  suitable system font is found (notably on minimal Linux systems).
 
 ## Android extensions
 

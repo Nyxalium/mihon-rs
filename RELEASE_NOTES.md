@@ -14,7 +14,8 @@
     and Desktop layouts.
   - Linux translation requires glibc 2.35+ and libstdc++6 (Ubuntu 22.04+, Debian 12+ or newer).
     Linux inference runs on CPU; Windows continues to use DirectML GPU where available with CPU
-    fallback.
+    fallback. A bundled Noto Sans fallback font is embedded so translation text rendering works
+    even on minimal Linux systems without system fonts.
 - **About screen:** added a thank-you note for Nyxalium's PR contributions and updated the stale
   "Version 0.1.0" labels to show the current app version.
 
@@ -119,7 +120,8 @@
     şekilde çalışır.
   - Linux çevirisi glibc 2.35+ ve libstdc++6 gerektirir (Ubuntu 22.04+, Debian 12+ veya daha yeni).
     Linux'ta çıkarım CPU üzerinde çalışır; Windows uygun olduğunda DirectML GPU kullanmaya devam
-    eder ve CPU'ya düşer.
+    eder ve CPU'ya düşer. Gömülü yedek Noto Sans yazı tipi sayesinde çeviri metni, sistem yazı tipi
+    bulunmayan minimal Linux sistemlerinde de çizilebilir.
 - **Hakkında ekranı:** Nyxalium'un PR katkıları için teşekkür notu eklendi ve eski kalmış
   "Sürüm 0.1.0" etiketleri güncel uygulama sürümünü gösterecek şekilde güncellendi.
 
