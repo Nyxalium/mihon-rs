@@ -8,6 +8,8 @@ mod continuation;
 mod library;
 mod empty;
 mod history;
+pub(super) mod details;
+mod reading;
 mod options;
 mod preferences;
 
@@ -19,12 +21,24 @@ pub(super) struct Desktop {
     carousel: continuation::Carousel,
     language_open: bool,
     route: Option<Route>,
+    pub chapters: details::ChapterList,
+    oldest_first: bool,
     changed_at: f64,
     pane_changed_at: f64,
     history_query: String,
     history_view: history::HistoryView,
     history_sections: HashMap<String, history::Expansion>,
     collapsed: bool,
+}
+
+#[derive(Default)]
+pub(super) struct DetailActions {
+    pub open: Option<(usize, usize)>,
+    pub download: Option<usize>,
+    pub delete: Option<usize>,
+    pub add: bool,
+    pub remove: bool,
+    pub delete_all: bool,
 }
 
 #[derive(PartialEq)]

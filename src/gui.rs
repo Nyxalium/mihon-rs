@@ -5704,23 +5704,6 @@ impl ReaderApp {
         }
     }
 
-    fn close_details(&mut self, ctx: &egui::Context) {
-        self.pending_history_open = None;
-        self.selected_manga = None;
-        self.selected_chapter = None;
-        self.reader_open = false;
-        self.current = None;
-        self.current_key = None;
-        self.page_error = None;
-        self.page_loading = false;
-        self.library_confirm = None;
-        if self.batch_dialog.is_some() {
-            self.batch_dialog = None;
-            self.batch_confirm = None;
-        }
-        ctx.send_viewport_cmd(egui::ViewportCommand::Title("mihon-rs".to_string()));
-    }
-
     fn manga_detail_screen(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, manga_idx: usize) {
         let pal = self.pal();
         let Some(manga) = self.mangas.get(manga_idx) else {
@@ -5779,19 +5762,7 @@ impl ReaderApp {
             }
         });
         if back {
-            self.selected_manga = None;
-            self.selected_chapter = None;
-            self.reader_open = false;
-            self.current = None;
-            self.current_key = None;
-            self.page_error = None;
-            self.page_loading = false;
-            self.library_confirm = None;
-            if self.batch_dialog == Some(manga_idx) {
-                self.batch_dialog = None;
-                self.batch_confirm = None;
-            }
-            ctx.send_viewport_cmd(egui::ViewportCommand::Title("mihon-rs".to_string()));
+            self.close_details(ctx);
             return;
         }
         if open_batch {
@@ -6045,6 +6016,35 @@ impl ReaderApp {
                 }
                 ui.add_space(26.0);
             });
+        self.finish_details(ctx, manga_idx, desktop::DetailActions {
+            open: action.or(open_request), download: download_request, delete: delete_chapter_request,
+            add: add_library, remove: remove_library, delete_all: delete_all_downloads,
+        });
+    }
+
+    fn close_details(&mut self, ctx: &egui::Context) {
+        self.pending_history_open = None;
+        self.desktop.chapters = Default::default();
+        self.selected_manga = None;
+        self.selected_chapter = None;
+        self.reader_open = false;
+        self.current = None;
+        self.current_key = None;
+        self.page_error = None;
+        self.page_loading = false;
+        self.library_confirm = None;
+        if self.batch_dialog.is_some() {
+            self.batch_dialog = None;
+            self.batch_confirm = None;
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title("mihon-rs".to_string()));
+    }
+
+    fn finish_details(&mut self, ctx: &egui::Context, manga_idx: usize, actions: desktop::DetailActions) {
+        let name = self.mangas[manga_idx].name.clone();
+        let pal = self.pal();
+        let desktop::DetailActions { open: open_request, download: download_request, delete: delete_chapter_request,
+            add: add_library, remove: remove_library, delete_all: delete_all_downloads } = actions;
         if let Some(chapter_idx) = download_request {
             self.enqueue_chapter_download(manga_idx, chapter_idx);
         }
@@ -6082,8 +6082,7 @@ impl ReaderApp {
         {
             return;
         }
-        let chosen = action.or(open_request);
-        if let Some((chapter_idx, page)) = chosen {
+        if let Some((chapter_idx, page)) = open_request {
             self.open_chapter(ctx, chapter_idx, page);
         }
     }
@@ -9970,7 +9969,8 @@ fn chapter_row(
     download: Option<DownloadUiState>,
 ) -> (bool, Option<ChapterRowAction>) {
     let avail_w = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(avail_w, 62.0), egui::Sense::hover());
+    let height = if pal.desktop { desktop::details::ROW_HEIGHT } else { 62.0 };
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(avail_w, height), egui::Sense::hover());
     let inner = egui::Rect::from_min_max(
         egui::pos2(rect.left() + 8.0, rect.top() + 1.0),
         egui::pos2(rect.right() - 8.0, rect.bottom() - 1.0),
@@ -10020,77 +10020,92 @@ fn chapter_row(
     if !ui.is_rect_visible(rect) {
         return (main_response.clicked(), row_action);
     }
-    let completed = progress.is_some_and(progress_is_completed);
-    let subtitle = if chapter.error.is_some() {
-        crate::i18n::t("okunamıyor").to_string()
-    } else if !chapter.pages_loaded {
-        if loading {
-            crate::i18n::t("yükleniyor...").to_string()
-        } else {
-            crate::i18n::t("bölümü açmak için dokun").to_string()
-        }
-    } else if chapter.pages.is_empty() {
-        crate::i18n::t("sayfa yok").to_string()
-    } else if let Some(p) = progress {
-        crate::trf!("{} / {} sayfa", "{} / {} pages", (p.page + 1).min(chapter.pages.len()),
-            chapter.pages.len()
-        )
-    } else {
-        crate::trf!("{} sayfa", "{} pages", chapter.pages.len())
-    };
     let icon_hovered = icon_response.as_ref().is_some_and(|resp| resp.hovered());
     let main_hovered = main_response.hovered();
     if main_hovered || icon_hovered {
         ui.painter()
             .rect_filled(inner, egui::Rounding::same(12.0), pal.surface_high);
     }
-    let icon_x = inner.left() + 26.0;
-    let icon = if completed {
-        Icon::BookmarkFilled
+    if pal.desktop {
+        ui_theme::paint_hairline(ui.painter(), inner.left_bottom(), inner.right_bottom(), pal);
+        desktop::details::chapter_content(ui, pal, main_rect, chapter, progress, loading, download, &main_response);
+        if let (Some(resp), Some(state)) = (&icon_response, download) {
+            let label = match state {
+                DownloadUiState::Available => desktop::tr("Bölümü indir", "Download chapter"),
+                DownloadUiState::Failed => desktop::tr("Tekrar dene", "Retry download"),
+                DownloadUiState::Done => desktop::tr("İndirmeyi sil", "Delete download"),
+                DownloadUiState::Queued => desktop::tr("Sırada", "Queued"),
+                DownloadUiState::Downloading(..) => desktop::tr("İndiriliyor", "Downloading"),
+            };
+            resp.clone().on_hover_text(label);
+        }
     } else {
-        Icon::Bookmark
-    };
-    let icon_color = if completed {
-        pal.primary
-    } else {
-        pal.on_surface_variant
-    };
-    ui_theme::paint_icon(
-        ui.painter(),
-        egui::Rect::from_center_size(egui::pos2(icon_x, rect.center().y), egui::vec2(22.0, 22.0)),
-        icon,
-        icon_color,
-        1.9,
-    );
-    let text_x = inner.left() + 50.0;
-    let max_w = (main_rect.right() - 12.0 - text_x).max(40.0);
-    let title_font = if completed {
-        ui_theme::font_regular(15.5)
-    } else {
-        ui_theme::font_medium(15.5)
-    };
-    let title_color = if completed {
-        pal.on_surface_variant
-    } else {
-        pal.on_surface
-    };
-    let title_text = ui_theme::ellipsize(ui.ctx(), &chapter.name, &title_font, max_w);
-    ui.painter().text(
-        egui::pos2(text_x, rect.center().y - 9.0),
-        egui::Align2::LEFT_CENTER,
-        title_text,
-        title_font,
-        title_color,
-    );
-    let sub_font = ui_theme::font_regular(12.5);
-    let sub_text = ui_theme::ellipsize(ui.ctx(), &subtitle, &sub_font, max_w);
-    ui.painter().text(
-        egui::pos2(text_x, rect.center().y + 11.0),
-        egui::Align2::LEFT_CENTER,
-        sub_text,
-        sub_font,
-        pal.on_surface_variant,
-    );
+        let completed = progress.is_some_and(progress_is_completed);
+        let subtitle = if chapter.error.is_some() {
+            crate::i18n::t("okunamıyor").to_string()
+        } else if !chapter.pages_loaded {
+            if loading {
+                crate::i18n::t("yükleniyor...").to_string()
+            } else {
+                crate::i18n::t("bölümü açmak için dokun").to_string()
+            }
+        } else if chapter.pages.is_empty() {
+            crate::i18n::t("sayfa yok").to_string()
+        } else if let Some(p) = progress {
+            crate::trf!("{} / {} sayfa", "{} / {} pages", (p.page + 1).min(chapter.pages.len()),
+                chapter.pages.len()
+            )
+        } else {
+            crate::trf!("{} sayfa", "{} pages", chapter.pages.len())
+        };
+        let icon_x = inner.left() + 26.0;
+        let icon = if completed {
+            Icon::BookmarkFilled
+        } else {
+            Icon::Bookmark
+        };
+        let icon_color = if completed {
+            pal.primary
+        } else {
+            pal.on_surface_variant
+        };
+        ui_theme::paint_icon(
+            ui.painter(),
+            egui::Rect::from_center_size(egui::pos2(icon_x, rect.center().y), egui::vec2(22.0, 22.0)),
+            icon,
+            icon_color,
+            1.9,
+        );
+        let text_x = inner.left() + 50.0;
+        let max_w = (main_rect.right() - 12.0 - text_x).max(40.0);
+        let title_font = if completed {
+            ui_theme::font_regular(15.5)
+        } else {
+            ui_theme::font_medium(15.5)
+        };
+        let title_color = if completed {
+            pal.on_surface_variant
+        } else {
+            pal.on_surface
+        };
+        let title_text = ui_theme::ellipsize(ui.ctx(), &chapter.name, &title_font, max_w);
+        ui.painter().text(
+            egui::pos2(text_x, rect.center().y - if subtitle.is_empty() { 0.0 } else { 9.0 }),
+            egui::Align2::LEFT_CENTER,
+            title_text,
+            title_font,
+            title_color,
+        );
+        let sub_font = ui_theme::font_regular(12.5);
+        let sub_text = ui_theme::ellipsize(ui.ctx(), &subtitle, &sub_font, max_w);
+        ui.painter().text(
+            egui::pos2(text_x, rect.center().y + 11.0),
+            egui::Align2::LEFT_CENTER,
+            sub_text,
+            sub_font,
+            pal.on_surface_variant,
+        );
+    }
     if let Some(state) = download {
         if icon_hovered {
             let clickable = matches!(
@@ -10137,12 +10152,12 @@ fn chapter_row(
                 );
             }
             DownloadUiState::Done => {
-                if icon_hovered {
+                if icon_hovered || pal.desktop {
                     ui_theme::paint_icon(
                         ui.painter(),
                         egui::Rect::from_center_size(center, egui::vec2(21.0, 21.0)),
                         Icon::Trash,
-                        pal.error,
+                        if icon_hovered { pal.error } else { pal.on_surface_variant },
                         1.9,
                     );
                 } else {
@@ -10159,7 +10174,7 @@ fn chapter_row(
                 ui_theme::paint_icon(
                     ui.painter(),
                     egui::Rect::from_center_size(center, egui::vec2(20.0, 20.0)),
-                    Icon::Close,
+                    if pal.desktop { Icon::Refresh } else { Icon::Close },
                     pal.error,
                     2.0,
                 );
@@ -11512,7 +11527,11 @@ impl eframe::App for ReaderApp {
                             rect.right_bottom(),
                             &reader_pal,
                         );
-                        self.reader_top_bar_ui(ui, ctx);
+                        if self.settings.desktop {
+                            self.desktop_reader_header(ui, ctx, &reader_pal);
+                        } else {
+                            self.reader_top_bar_ui(ui, ctx);
+                        }
                     });
                 egui::TopBottomPanel::bottom("reader_bottom")
                     .exact_height(50.0)
@@ -11529,7 +11548,11 @@ impl eframe::App for ReaderApp {
                             rect.right_top(),
                             &reader_pal,
                         );
-                        self.reader_bottom_bar_ui(ui, ctx);
+                        if self.settings.desktop {
+                            self.desktop_reader_tools(ui, ctx, &reader_pal);
+                        } else {
+                            self.reader_bottom_bar_ui(ui, ctx);
+                        }
                     });
                 egui::CentralPanel::default()
                     .frame(
@@ -11566,7 +11589,11 @@ impl eframe::App for ReaderApp {
                     }
                     if let Some(manga_idx) = self.selected_manga {
                         if manga_idx < self.mangas.len() {
-                            self.manga_detail_screen(ui, ctx, manga_idx);
+                            if pal.desktop {
+                                self.desktop_details(ui, ctx, manga_idx);
+                            } else {
+                                self.manga_detail_screen(ui, ctx, manga_idx);
+                            }
                         } else {
                             self.selected_manga = None;
                         }
