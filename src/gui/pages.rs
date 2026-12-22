@@ -257,6 +257,7 @@ impl ReaderApp {
         let Some(chapter) = manga.chapters.as_ref().and_then(|list| list.get(chapter_idx)) else {
             return;
         };
+        let title = manga.id();
         let source_id = manga.online_source.clone().unwrap_or_default();
         let source = self
             .online_sources
@@ -273,7 +274,7 @@ impl ReaderApp {
                 Some(source) => online_pages(&source, &url, &name, &memo),
                 None => Err(crate::trf!("'{source_id}' çevrimiçi kaynağı kullanılamıyor", "Online source '{source_id}' is unavailable")),
             };
-            let _ = tx.send(ExtMsg::PagesDone { manga_idx, chapter_idx, result });
+            let _ = tx.send(ExtMsg::PagesDone { title, chapter_idx, chapter_url: url, result });
             ctx.request_repaint();
         });
     }

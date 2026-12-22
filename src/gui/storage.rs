@@ -196,15 +196,13 @@ impl ReaderApp {
                         (a, b) => a.or(b),
                     }
                 };
-                #[cfg(not(translation))]
-                let _ = ctx;
                 self.download_root = path;
                 self.folder = Folder {
                     notice: warning,
                     ..Default::default()
                 };
                 self.rescan_downloads();
-                self.reload_library();
+                self.reload_library(ctx);
             }
         }
     }

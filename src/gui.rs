@@ -100,7 +100,7 @@ pub fn run_with_local(library: PathBuf, initial_local: Vec<PathBuf>) -> Result<(
     eframe::run_native(
         "mihon-rs",
         options,
-        Box::new(move |cc| Ok(Box::new(ReaderApp::new(cc, library, initial_local)))),
+        Box::new(move |cc| Ok(Box::new(ReaderApp::new(&cc.egui_ctx, library, initial_local)))),
     )
     .map_err(|e| format!("window error: {e}"))
 }
@@ -927,7 +927,7 @@ struct DownloadJob {
 
 #[derive(Clone)]
 struct GlobalSourceDone {
-    source_idx: usize,
+    source_id: String,
     result: Result<Vec<SearchResult>, String>,
 }
 
@@ -1069,12 +1069,13 @@ enum ExtMsg {
         result: Result<Vec<SearchResult>, String>,
     },
     ChaptersDone {
-        manga_idx: usize,
+        title: titles::TitleId,
         result: Result<OnlineChapters, String>,
     },
     PagesDone {
-        manga_idx: usize,
+        title: titles::TitleId,
         chapter_idx: usize,
+        chapter_url: String,
         result: Result<Vec<String>, String>,
     },
     PageFetched {
@@ -1106,7 +1107,7 @@ enum ExtMsg {
     },
     GlobalSourceDone {
         generation: u64,
-        source_idx: usize,
+        source_id: String,
         result: Result<Vec<SearchResult>, String>,
     },
     DownloadProgress {
@@ -1130,6 +1131,7 @@ mod privacy;
 
 mod packages;
 mod pages;
+mod titles;
 mod webtoon;
 use pages::PageTexture;
 use packages::*;
@@ -1196,6 +1198,8 @@ struct ReaderApp {
     ext_status: Option<(String, bool)>,
     ext_tx: Sender<ExtMsg>,
     ext_rx: Receiver<ExtMsg>,
+    /// Channels from before a library reload; page images arriving there have an old index.
+    stale_rx: Vec<Receiver<ExtMsg>>,
     script_exts: Vec<ScriptExtension>,
     online_sources: Vec<OnlineSource>,
     apk_sources: HashMap<String, Result<Vec<ApkSource>, String>>,
@@ -1214,7 +1218,8 @@ struct ReaderApp {
     global_gen: u64,
     global_query_used: String,
     global_lang_used: Vec<String>,
-    global_sources: Vec<usize>,
+    /// Ids of the searched sources; their positions change with every install or removal.
+    global_sources: Vec<String>,
     global_results: Vec<GlobalSourceDone>,
     global_error: Option<String>,
     browse_view: BrowseView,
@@ -1297,15 +1302,15 @@ struct ReaderApp {
 }
 
 impl ReaderApp {
-    fn new(cc: &eframe::CreationContext<'_>, library: PathBuf, initial_local: Vec<PathBuf>) -> Self {
-        ui_theme::install_fonts(&cc.egui_ctx);
+    fn new(ctx: &egui::Context, library: PathBuf, initial_local: Vec<PathBuf>) -> Self {
+        ui_theme::install_fonts(ctx);
         let settings_loaded = AppSettings::load();
         crate::i18n::set_language(settings_loaded.language);
         let saved_dark = settings_loaded.dark_theme;
         let saved_nsfw = settings_loaded.show_nsfw;
         let saved_fit = settings_loaded.fit_width;
         ui_theme::set_cover_corner_scale(settings_loaded.cover_corners.scale());
-        cc.egui_ctx
+        ctx
             .set_zoom_factor(settings_loaded.ui_scale_percent as f32 / 100.0);
         let saved_mode = match settings_loaded.reader_mode {
             settings::ReaderModeSetting::Ltr => ReadingMode::Ltr,
@@ -1318,7 +1323,7 @@ impl ReaderApp {
             settings::LibrarySortSetting::Recent => LibrarySort::Recent,
         };
         let palette = desktop::palette(&settings_loaded);
-        ui_theme::apply_visuals(&cc.egui_ctx, &palette);
+        ui_theme::apply_visuals(ctx, &palette);
 
         let mut local_paths = load_local_paths();
         let mut local_paths_changed = false;
@@ -1416,6 +1421,7 @@ impl ReaderApp {
             ext_status: None,
             ext_tx,
             ext_rx,
+            stale_rx: Vec::new(),
             script_exts: script::load_script_extensions(),
             online_sources: Vec::new(),
             apk_sources,
@@ -1469,9 +1475,9 @@ impl ReaderApp {
             logo_texture: None,
             settings: settings_loaded,
             key_capture: None,
-            captcha: crate::captcha::start(cc.egui_ctx.clone()),
+            captcha: crate::captcha::start(ctx.clone()),
             #[cfg(translation)]
-            translation: crate::translation::TranslationService::new(cc.egui_ctx.clone()),
+            translation: crate::translation::TranslationService::new(ctx.clone()),
             #[cfg(translation)]
             translation_enabled: false,
             #[cfg(translation)]
@@ -1502,7 +1508,7 @@ impl ReaderApp {
             translation_chapters: HashMap::new(),
         };
         if !app.folder.unavailable { app.rescan_downloads(); }
-        app.reload_library();
+        app.reload_library(ctx);
         app.rebuild_online_sources();
         // Debug/testing hook (used by offscreen smoke tests and UI screenshots).
         if let Ok(page) = std::env::var("MIHON_RS_TEST_PAGE") {
@@ -1548,7 +1554,7 @@ impl ReaderApp {
                         app.tab = Tab::Library;
                         if std::env::var_os("MIHON_RS_TEST_BATCH_TRANSLATE").is_some() {
                             app.toggle_chapter_batch_translation(
-                                &cc.egui_ctx,
+                                ctx,
                                 manga_idx,
                                 chapter_idx,
                             );
@@ -1580,14 +1586,14 @@ impl ReaderApp {
                     chapter
                 };
                 if !chapter.is_empty() {
-                    app.open_downloaded_chapter(&cc.egui_ctx, &manga, &chapter);
+                    app.open_downloaded_chapter(ctx, &manga, &chapter);
                     if std::env::var_os("MIHON_RS_TEST_TRANSLATE").is_some() {
-                        app.toggle_translation(&cc.egui_ctx);
+                        app.toggle_translation(ctx);
                     }
                     if let Ok(page) = std::env::var("MIHON_RS_TEST_JUMP_PAGE") {
                         if let Ok(page) = page.parse::<usize>() {
                             if page >= 1 {
-                                app.jump_to_page(&cc.egui_ctx, page - 1);
+                                app.jump_to_page(ctx, page - 1);
                             }
                         }
                     }
@@ -2537,7 +2543,7 @@ impl ReaderApp {
 
     fn poll_extensions(&mut self, ctx: &egui::Context) {
         let mut listed = false;
-        while let Ok(message) = self.ext_rx.try_recv() {
+        while let Some(message) = self.next_message() {
             touch_ui_activity();
             listed |= matches!(message, ExtMsg::ChaptersDone { .. });
             match message {
@@ -2656,9 +2662,16 @@ impl ReaderApp {
                         }
                     }
                 }
-                ExtMsg::ChaptersDone { manga_idx, result } => {
+                ExtMsg::ChaptersDone { title, result } => {
+                    let Some(manga_idx) = self.find_title(&title) else {
+                        continue;
+                    };
                     if self.online_loading_chapters == Some(manga_idx) {
                         self.online_loading_chapters = None;
+                    }
+                    // A repeated request must not replace the list the reader is using.
+                    if self.mangas[manga_idx].chapters.is_some() {
+                        continue;
                     }
                     match result {
                         Ok(OnlineChapters { meta, chapters: raw_chapters }) => {
@@ -2798,6 +2811,10 @@ impl ReaderApp {
                                 manga.chapter_count = total;
                                 manga.chapters = Some(chapters);
                             }
+                            // Page lists requested for the previous chapter list no longer count.
+                            self.loading_pages = self.loading_pages.filter(|(idx, _)| *idx != manga_idx);
+                            self.preloading_pages =
+                                self.preloading_pages.filter(|(idx, _)| *idx != manga_idx);
                             let library_key = self.mangas.get(manga_idx).and_then(|manga| {
                                 if manga.online_source.is_some() {
                                     Some((manga.name.clone(), manga.online_url.clone()))
@@ -2843,39 +2860,47 @@ impl ReaderApp {
                                             self.open_chapter(ctx, chapter_idx, saved_page);
                                         } else {
                                             self.page_error = Some(crate::trf!("Bölüm bulunamadı: {chapter_name}", "Chapter not found: {chapter_name}"));
+                                            self.open_archive_instead(ctx, manga_idx, &chapter_name);
                                         }
                                     }
                                 }
                             }
                         }
                         Err(error) => {
-                            if let Some(manga) = self.mangas.get_mut(manga_idx) {
-                                manga.chapter_count = 0;
-                                manga.chapters = Some(Vec::new());
-                            }
-                            if self
+                            let pending = self
                                 .pending_history_open
-                                .as_ref()
-                                .is_some_and(|(idx, _, _)| *idx == manga_idx)
-                            {
-                                self.pending_history_open = None;
-                            }
+                                .take_if(|(idx, _, _)| *idx == manga_idx);
                             if self.selected_manga == Some(manga_idx) {
                                 self.page_error = Some(error);
+                                if let Some((_, chapter_name, _)) = pending {
+                                    self.open_archive_instead(ctx, manga_idx, &chapter_name);
+                                }
                             }
                         }
                     }
                 }
                 ExtMsg::PagesDone {
-                    manga_idx,
+                    title,
                     chapter_idx,
+                    chapter_url,
                     result,
                 } => {
+                    let Some(manga_idx) = self.find_title(&title) else {
+                        continue;
+                    };
                     if self.loading_pages == Some((manga_idx, chapter_idx)) {
                         self.loading_pages = None;
                     }
                     if self.preloading_pages == Some((manga_idx, chapter_idx)) {
                         self.preloading_pages = None;
+                    }
+                    let same_chapter = self.mangas[manga_idx]
+                        .chapters
+                        .as_ref()
+                        .and_then(|chapters| chapters.get(chapter_idx))
+                        .is_some_and(|chapter| chapter.online_url.as_ref() == Some(&chapter_url));
+                    if !same_chapter {
+                        continue;
                     }
                     let is_selected = self.selected_manga == Some(manga_idx)
                         && self.selected_chapter == Some(chapter_idx);
@@ -3123,22 +3148,22 @@ impl ReaderApp {
                 }
                 ExtMsg::GlobalSourceDone {
                     generation,
-                    source_idx,
+                    source_id,
                     result,
                 } => {
                     if generation != self.global_gen {
                         continue;
                     }
-                    if !self.global_sources.contains(&source_idx)
+                    if !self.global_sources.contains(&source_id)
                         || self
                             .global_results
                             .iter()
-                            .any(|done| done.source_idx == source_idx)
+                            .any(|done| done.source_id == source_id)
                     {
                         continue;
                     }
                     self.global_results.push(GlobalSourceDone {
-                        source_idx,
+                        source_id,
                         result,
                     });
                     if self.global_results.len() >= self.global_sources.len() {
@@ -3250,8 +3275,8 @@ impl ReaderApp {
         });
     }
 
-    fn reload_library(&mut self) {
-        self.mangas.clear();
+    fn reload_library(&mut self, ctx: &egui::Context) {
+        let previous = std::mem::take(&mut self.mangas);
         match local::scan_library_with_paths(&self.library, &self.local_paths) {
             Ok(mangas) => {
                 self.library_error = None;
@@ -3298,6 +3323,7 @@ impl ReaderApp {
                 source_label: entry.source_label,
             });
         }
+        self.keep_open_title(ctx, previous);
     }
 
     fn open_local_picker(&mut self, mode: LocalPickerMode) {
@@ -3381,7 +3407,7 @@ impl ReaderApp {
             save_hidden_local(&self.hidden_local);
         }
         if added > 0 || hidden_changed {
-            self.reload_library();
+            self.reload_library(ctx);
             ctx.request_repaint();
         }
         if added == 0 && !errors.is_empty() {
@@ -3390,11 +3416,11 @@ impl ReaderApp {
         Ok(added)
     }
 
-    fn remove_local_source(&mut self, index: usize) {
+    fn remove_local_source(&mut self, ctx: &egui::Context, index: usize) {
         if index < self.local_paths.len() {
             self.local_paths.remove(index);
             save_local_paths(&self.local_paths);
-            self.reload_library();
+            self.reload_library(ctx);
         }
     }
 
@@ -4220,12 +4246,12 @@ impl ReaderApp {
     fn chapter(&self) -> Option<&ChapterUi> {
         let manga = self.selected_manga?;
         let chapter = self.selected_chapter?;
-        self.mangas[manga].chapters.as_ref()?.get(chapter)
+        self.mangas.get(manga)?.chapters.as_ref()?.get(chapter)
     }
 
     fn chapter_at(&self, index: usize) -> Option<&ChapterUi> {
         let manga = self.selected_manga?;
-        self.mangas[manga].chapters.as_ref()?.get(index)
+        self.mangas.get(manga)?.chapters.as_ref()?.get(index)
     }
 
     fn open_manga(&mut self, ctx: &egui::Context, index: usize) {
@@ -5793,20 +5819,22 @@ impl ReaderApp {
         self.page_loading = false;
         let page = self
             .progress
-            .last_for(manga_name)
-            .and_then(|(chapter, page)| {
-                if chapter == chapter_name {
-                    Some(page)
-                } else {
-                    None
-                }
-            })
-            .unwrap_or(0);
+            .get(manga_name, chapter_name)
+            .map_or(0, |entry| entry.page);
         self.open_chapter(ctx, target_chapter, page);
     }
 
+    /// Continues a history entry from its downloaded archive when the source cannot provide it.
+    fn open_archive_instead(&mut self, ctx: &egui::Context, manga_idx: usize, chapter_name: &str) {
+        let key = (self.mangas[manga_idx].name.clone(), chapter_name.to_string());
+        if self.downloaded.contains_key(&key) {
+            self.open_downloaded_chapter(ctx, &key.0, &key.1);
+        }
+    }
+
     /// Fetches the chapter list of an online manga (e.g. opened from the library) once; shows a
-    /// clear error when its source is no longer installed or has no URL.
+    /// clear error when its source is no longer installed or has no URL. The list stays unloaded
+    /// after a failure, so opening the manga again or `retry_chapters` asks once more.
     fn ensure_online_chapters(&mut self, ctx: &egui::Context, manga_idx: usize) {
         let Some(manga) = self.mangas.get(manga_idx) else {
             return;
@@ -5822,10 +5850,6 @@ impl ReaderApp {
         let title = manga.name.clone();
         let source_label = manga.source_label.clone();
         if online_url.is_empty() {
-            if let Some(manga) = self.mangas.get_mut(manga_idx) {
-                manga.chapters = Some(Vec::new());
-                manga.chapter_count = 0;
-            }
             self.page_error = Some(crate::i18n::t("Bu manga için kaynak adresi yok.").to_string());
             return;
         }
@@ -5835,14 +5859,16 @@ impl ReaderApp {
             .find(|source| source.id == source_id)
             .cloned()
         else {
-            if let Some(manga) = self.mangas.get_mut(manga_idx) {
-                manga.chapters = Some(Vec::new());
-                manga.chapter_count = 0;
-            }
             self.page_error = Some(crate::trf!("'{source_label}' kaynağı yüklü değil; bölümler alınamıyor.", "Source '{source_label}' is not installed; chapters cannot be loaded."));
             return;
         };
         self.fetch_online_chapters(ctx, manga_idx, source, online_url, title);
+    }
+
+    fn retry_chapters(&mut self, ctx: &egui::Context, manga_idx: usize) {
+        self.page_error = None;
+        self.mangas[manga_idx].chapters = None;
+        self.ensure_online_chapters(ctx, manga_idx);
     }
 
     fn fetch_online_chapters(
@@ -5853,13 +5879,16 @@ impl ReaderApp {
         url: String,
         title: String,
     ) {
+        let Some(id) = self.mangas.get(manga_idx).map(MangaUi::id) else {
+            return;
+        };
         self.online_loading_chapters = Some(manga_idx);
         let tx = self.ext_tx.clone();
         let ctx2 = ctx.clone();
         thread::spawn(move || {
             let chapters = online_chapters(&source, &url, &title);
             let _ = tx.send(ExtMsg::ChaptersDone {
-                manga_idx,
+                title: id,
                 result: chapters,
             });
             ctx2.request_repaint();
@@ -5883,11 +5912,14 @@ impl ReaderApp {
         let manga_idx = if let Some(idx) = existing {
             let manga = &mut self.mangas[idx];
             manga.name = result.title.clone();
-            manga.chapter_count = 0;
             manga.chapters = None;
-            manga.author = result.author.clone();
-            manga.thumbnail = result.thumbnail.clone();
-            manga.description = source.description.clone();
+            titles::fill_details(
+                result,
+                &source,
+                &mut manga.author,
+                &mut manga.thumbnail,
+                &mut manga.description,
+            );
             manga.source_label = source.name.clone();
             idx
         } else {
@@ -5908,9 +5940,13 @@ impl ReaderApp {
         };
         if let Some(entry) = self.online_library.get_mut(&result.title) {
             if entry.source_id == source.id && entry.online_url == result.url {
-                entry.author = result.author.clone();
-                entry.thumbnail = result.thumbnail.clone();
-                entry.description = source.description.clone();
+                titles::fill_details(
+                    result,
+                    &source,
+                    &mut entry.author,
+                    &mut entry.thumbnail,
+                    &mut entry.description,
+                );
                 entry.source_label = source.name.clone();
                 save_online_library(&self.online_library);
             }
@@ -6684,7 +6720,7 @@ impl ReaderApp {
             self.open_local_picker(mode);
         }
         if refresh {
-            self.reload_library();
+            self.reload_library(ctx);
             self.refresh_apk_sources(ctx);
         }
         if cycle_sort {
@@ -7064,6 +7100,7 @@ impl ReaderApp {
             .count();
 
         let mut open_batch = false;
+        let mut retry = false;
         let mut add_library = false;
         let mut remove_library = false;
         let mut delete_all_downloads = false;
@@ -7290,6 +7327,21 @@ impl ReaderApp {
                             .wrap(),
                         );
                     });
+                    if is_online {
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            ui.add_space(20.0);
+                            retry = ui_theme::m3_button(
+                                ui,
+                                &pal,
+                                ButtonKind::Tonal,
+                                &crate::trf!("Yeniden dene", "Try again"),
+                                Some(Icon::Refresh),
+                                true,
+                            )
+                            .clicked();
+                        });
+                    }
                     ui.add_space(18.0);
                 } else if chapters.is_empty() {
                     ui.add_space(18.0);
@@ -7340,6 +7392,9 @@ impl ReaderApp {
                 }
                 ui.add_space(26.0);
             });
+        if retry {
+            self.retry_chapters(ctx, manga_idx);
+        }
         self.finish_details(ctx, manga_idx, desktop::DetailActions {
             open: action.or(open_request), download: download_request, delete: delete_chapter_request,
             add: add_library, remove: remove_library, delete_all: delete_all_downloads,
@@ -8316,17 +8371,18 @@ impl ReaderApp {
             self.global_error = Some(crate::i18n::t("Arama için bir manga adı yazın.").to_string());
             return;
         }
-        let indices = global_search_source_indices(&self.online_sources, &self.global_lang_used);
-        self.global_sources = indices.clone();
-        self.global_searching = !indices.is_empty();
-        if indices.is_empty() {
+        let sources: Vec<OnlineSource> =
+            global_search_source_indices(&self.online_sources, &self.global_lang_used)
+                .into_iter()
+                .map(|index| self.online_sources[index].clone())
+                .collect();
+        self.global_sources = sources.iter().map(|source| source.id.clone()).collect();
+        self.global_searching = !sources.is_empty();
+        if sources.is_empty() {
             self.global_error = Some(crate::i18n::t("Bu dilde aranabilir kaynak yok.").to_string());
             return;
         }
-        for source_idx in indices {
-            let Some(source) = self.online_sources.get(source_idx).cloned() else {
-                continue;
-            };
+        for source in sources {
             let tx = self.ext_tx.clone();
             let ctx2 = ctx.clone();
             let q = query.clone();
@@ -8334,7 +8390,7 @@ impl ReaderApp {
                 let result = online_search(&source, &q);
                 let _ = tx.send(ExtMsg::GlobalSourceDone {
                     generation,
-                    source_idx,
+                    source_id: source.id,
                     result,
                 });
                 ctx2.request_repaint();
@@ -8342,8 +8398,11 @@ impl ReaderApp {
         }
     }
 
-    fn open_from_global(&mut self, ctx: &egui::Context, source_idx: usize, result: &SearchResult) {
-        self.online_source = Some(source_idx);
+    fn open_from_global(&mut self, ctx: &egui::Context, source_id: &str, result: &SearchResult) {
+        self.online_source = self
+            .online_sources
+            .iter()
+            .position(|source| source.id == source_id);
         self.open_online_manga(ctx, result);
         // The manga keeps its own source id; clearing `online_source` makes "back" from the
         // detail screen return to the global results instead of the single-source screen.
@@ -8439,30 +8498,34 @@ impl ReaderApp {
         }
         let results = std::mem::take(&mut self.global_results);
         struct GlobalSection<'a> {
+            /// Position in this frame's source list, only used to draw the covers.
             source_idx: usize,
+            source_id: String,
             name: String,
             state: Option<&'a Result<Vec<SearchResult>, String>>,
         }
         let sections: Vec<GlobalSection> = self
             .global_sources
             .iter()
-            .filter_map(|&src_idx| {
-                let name = self
+            .filter_map(|source_id| {
+                let source_idx = self
                     .online_sources
-                    .get(src_idx)
-                    .map(|source| display_source_name(&source.name))?;
+                    .iter()
+                    .position(|source| source.id == *source_id)?;
+                let name = display_source_name(&self.online_sources[source_idx].name);
                 let state = results
                     .iter()
-                    .find(|done| done.source_idx == src_idx)
+                    .find(|done| done.source_id == *source_id)
                     .map(|done| &done.result);
                 Some(GlobalSection {
-                    source_idx: src_idx,
+                    source_idx,
+                    source_id: source_id.clone(),
                     name,
                     state,
                 })
             })
             .collect();
-        let mut open_result: Option<(usize, SearchResult)> = None;
+        let mut open_result: Option<(String, SearchResult)> = None;
         let gen = self.global_gen;
         egui::ScrollArea::vertical()
             .id_salt(("global_results_scroll", gen))
@@ -8525,7 +8588,7 @@ impl ReaderApp {
                                 .online_results_grid(ui, ctx, pal, items, section.source_idx)
                             {
                                 if let Some(result) = items.get(idx) {
-                                    open_result = Some((section.source_idx, result.clone()));
+                                    open_result = Some((section.source_id.clone(), result.clone()));
                                 }
                             }
                             ui.add_space(14.0);
@@ -8562,8 +8625,8 @@ impl ReaderApp {
                 ui.add_space(20.0);
             });
         self.global_results = results;
-        if let Some((source_idx, result)) = open_result {
-            self.open_from_global(ctx, source_idx, &result);
+        if let Some((source_id, result)) = open_result {
+            self.open_from_global(ctx, &source_id, &result);
         }
     }
 
@@ -9077,7 +9140,7 @@ impl ReaderApp {
                                             .color(pal.on_surface),
                                     );
                                     ui.label(
-                                        egui::RichText::new(crate::i18n::t("Rust • egui masaüstü portu  •  v0.1.0"))
+                                        egui::RichText::new(crate::trf!("Sürüm {}", "Version {}", env!("CARGO_PKG_VERSION")))
                                             .font(ui_theme::font_regular(12.5))
                                             .color(pal.on_surface_variant),
                                     );
@@ -10788,7 +10851,7 @@ impl ReaderApp {
             self.open_local_picker(mode);
         }
         if let Some(index) = remove_local_source {
-            self.remove_local_source(index);
+            self.remove_local_source(ctx, index);
         }
         if self.show_nsfw != nsfw {
             self.show_nsfw = nsfw;
@@ -10817,7 +10880,7 @@ impl ReaderApp {
             self.settings.save();
         }
         if refresh_library {
-            self.reload_library();
+            self.reload_library(ctx);
             self.ext_status = Some((crate::i18n::t("Kitaplık yeniden tarandı").to_string(), false));
         }
     }
@@ -13479,7 +13542,7 @@ mod tests {
         assert_eq!((done.remaining(), done.percent()), (0, 100));
     }
 
-    fn test_source(id: &str, lang: &str, apk_pkg: Option<&str>) -> OnlineSource {
+    pub(super) fn test_source(id: &str, lang: &str, apk_pkg: Option<&str>) -> OnlineSource {
         let kind = if let Some(pkg) = apk_pkg {
             OnlineSourceKind::Apk {
                 jar: PathBuf::from("test.jar"),
