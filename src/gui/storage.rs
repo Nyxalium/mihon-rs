@@ -1,12 +1,5 @@
 use super::*;
-pub(super) fn tr(turkish: &'static str, english: &'static str) -> &'static str {
-    if crate::i18n::is_english() {
-        english
-    } else {
-        turkish
-    }
-}
-
+use desktop::tr;
 use downloads::location;
 use std::io::{self, Write};
 use ui_theme::m3_button;

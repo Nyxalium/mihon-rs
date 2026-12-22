@@ -145,7 +145,7 @@ impl ReaderApp {
             self.global_query_used.clear();
             self.online_query.clear();
             self.filter.clear();
-            self.online_source = None;
+            self.feeds = feeds::Feeds::default();
             self.updates_errors.clear();
             self.online_cover_resolved.clear();
             for m in &mut self.mangas {

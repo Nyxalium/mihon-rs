@@ -242,6 +242,24 @@ impl LibrarySortSetting {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum HistoryGrouping {
+    #[default]
+    Title,
+    Date,
+    None,
+}
+
+impl HistoryGrouping {
+    fn code(self) -> &'static str {
+        match self {
+            Self::Title => "title",
+            Self::Date => "date",
+            Self::None => "none",
+        }
+    }
+}
+
 /// Accent color used for primary controls, highlights and gradients.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum AccentColor {
@@ -365,6 +383,13 @@ fn parse_bool_setting(value: &str) -> Option<bool> {
 pub struct AppSettings {
     /// UI language (default Turkish; older settings files without this key stay Turkish).
     pub language: UiLanguage,
+    pub desktop: bool,
+    pub reduce_motion: bool,
+    pub compact_covers: bool,
+    pub extension_grid: bool,
+    pub auto_rotate_continue: bool,
+    pub history_grouping: HistoryGrouping,
+    pub show_authors: bool,
     /// None follows the interface language. An explicit empty list means all languages.
     pub reading_languages: Option<Vec<String>>,
     /// Dark theme on/off (default dark).
@@ -385,6 +410,7 @@ pub struct AppSettings {
     pub fit_width: bool,
     /// Library grid sort order.
     pub library_sort: LibrarySortSetting,
+    pub library_sort_reversed: bool,
     /// Chapters downloaded at the same time (1..=8, default 2).
     pub download_concurrency: usize,
     /// Segments per file (1 = single connection, up to 16).
@@ -396,6 +422,13 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             language: UiLanguage::Turkish,
+            desktop: false,
+            reduce_motion: false,
+            compact_covers: false,
+            extension_grid: false,
+            auto_rotate_continue: false,
+            history_grouping: HistoryGrouping::Title,
+            show_authors: true,
             reading_languages: None,
             dark_theme: true,
             accent: AccentColor::Blue,
@@ -406,6 +439,7 @@ impl Default for AppSettings {
             reader_mode: ReaderModeSetting::Ltr,
             fit_width: false,
             library_sort: LibrarySortSetting::Alphabetical,
+            library_sort_reversed: false,
             download_concurrency: DEFAULT_DOWNLOAD_CONCURRENCY,
             download_connections: DEFAULT_DOWNLOAD_CONNECTIONS,
             key_bindings: KeyBindings::default(),
@@ -449,6 +483,21 @@ impl AppSettings {
                 continue;
             };
             let value = value.trim_end_matches('\r');
+            match key {
+                "interface" => settings.desktop = value == "desktop",
+                "reduce_motion" => settings.reduce_motion = parse_bool_setting(value).unwrap_or(false),
+                "history_grouping" => settings.history_grouping = match value {
+                    "date" => HistoryGrouping::Date,
+                    "none" => HistoryGrouping::None,
+                    _ => HistoryGrouping::Title,
+                },
+                "library_sort_reversed" => settings.library_sort_reversed = parse_bool_setting(value).unwrap_or(false),
+                "extension_grid" => settings.extension_grid = parse_bool_setting(value).unwrap_or(false),
+                "auto_rotate_continue" => settings.auto_rotate_continue = parse_bool_setting(value).unwrap_or(false),
+                "compact_covers" => settings.compact_covers = parse_bool_setting(value).unwrap_or(false),
+                "show_authors" => settings.show_authors = parse_bool_setting(value).unwrap_or(true),
+                _ => {}
+            }
             if key == "language" {
                 if let Some(language) = UiLanguage::from_setting(value) {
                     settings.language = language;
@@ -562,6 +611,13 @@ impl AppSettings {
     pub fn to_text(&self) -> String {
         let mut out = String::new();
         out.push_str(&format!("language={}\n", self.language.code()));
+        out.push_str(if self.desktop { "interface=desktop\n" } else { "interface=classic\n" });
+        out.push_str(&format!("history_grouping={}\n", self.history_grouping.code()));
+        out.push_str(&format!("library_sort_reversed={}\n", self.library_sort_reversed as u8));
+        out.push_str(&format!("extension_grid={}\n", self.extension_grid as u8));
+        out.push_str(&format!("auto_rotate_continue={}\n", self.auto_rotate_continue as u8));
+        out.push_str(&format!("reduce_motion={}\ncompact_covers={}\nshow_authors={}\n",
+            self.reduce_motion as u8, self.compact_covers as u8, self.show_authors as u8));
         if let Some(codes) = &self.reading_languages {
             out.push_str(&format!("reading_languages={}\n", codes.join(",")));
         }
@@ -628,6 +684,28 @@ mod tests {
         assert_eq!(AppSettings::from_text(&selected.to_text()).reading_languages(), ["en", "pt-br"]);
         settings.reading_languages = Some(Vec::new());
         assert!(AppSettings::from_text(&settings.to_text()).reading_languages().is_empty());
+    }
+
+    #[test]
+    fn classic_by_default_and_desktop_preferences_survive_switches() {
+        let mut settings = AppSettings::from_text("language=en\nreading_languages=en,es\n");
+        assert!(!settings.desktop);
+        settings.desktop = true;
+        settings.reduce_motion = true;
+        settings.compact_covers = true;
+        settings.extension_grid = true;
+        settings.library_sort_reversed = true;
+        settings.auto_rotate_continue = true;
+        assert_eq!(settings.history_grouping, HistoryGrouping::Title);
+        settings.history_grouping = HistoryGrouping::Date;
+        settings.show_authors = false;
+        let mut loaded = AppSettings::from_text(&settings.to_text());
+        assert_eq!(loaded, settings);
+        loaded.desktop = false;
+        let classic = AppSettings::from_text(&loaded.to_text());
+        assert!(!classic.desktop);
+        assert!(classic.reduce_motion && classic.compact_covers && !classic.show_authors);
+        assert_eq!(classic.reading_languages(), ["en", "es"]);
     }
 
     #[test]

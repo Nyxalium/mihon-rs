@@ -23,6 +23,10 @@ pub(super) struct Feed {
 }
 
 impl Feeds {
+    pub fn loading(&self) -> bool {
+        self.popular.pending.is_some() || self.latest.pending.is_some()
+    }
+
     pub fn list(&mut self, kind: SuggestKind) -> &mut Feed {
         match kind {
             SuggestKind::Popular => &mut self.popular,
