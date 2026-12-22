@@ -9340,7 +9340,11 @@ impl ReaderApp {
                     &pal,
                     Icon::Info,
                     crate::i18n::t("Hakkında"),
-                    crate::i18n::t("Sürüm 0.1.0 ve lisanslar"),
+                    &crate::trf!(
+                        "Sürüm {} ve lisanslar",
+                        "Version {} and licenses",
+                        env!("CARGO_PKG_VERSION")
+                    ),
                 ) {
                     action = Some(MorePage::About);
                 }
@@ -11045,7 +11049,15 @@ impl ReaderApp {
                     );
                     ui.add_space(10.0);
                     ui.label(egui::RichText::new("Mihon RS").font(ui_theme::font_bold(24.0)).color(pal.on_surface));
-                    ui.label(egui::RichText::new(crate::i18n::t("Sürüm 0.1.0  •  Rust + egui")).font(ui_theme::font_regular(13.0)).color(pal.on_surface_variant));
+                    ui.label(
+                        egui::RichText::new(crate::trf!(
+                            "Sürüm {}  •  Rust + egui",
+                            "Version {}  •  Rust + egui",
+                            env!("CARGO_PKG_VERSION")
+                        ))
+                        .font(ui_theme::font_regular(13.0))
+                        .color(pal.on_surface_variant),
+                    );
                 });
                 ui.add_space(16.0);
                 settings_card(ui, &pal, |ui| {
@@ -11054,6 +11066,22 @@ impl ReaderApp {
                     ui.add(
                         egui::Label::new(
                             egui::RichText::new(crate::i18n::t("Mihon uygulamasının Material 3 arayüzü, renk şeması (TachiyomiColorScheme), kütüphane düzeni, bölüm tanıma ve okuyucu mantığı Rust ile masaüstüne taşındı. Android eklentileri (APK/JAR) gömülü Suwayomi-Server + AndroidCompat çalışma zamanı ile çalışır; Cloudflare Turnstile doğrulaması görünmez bir yardımcı tarayıcıda çözülür ve sonuç mihon-rs penceresindeki captcha katmanına iletilir."))
+                                .font(ui_theme::font_regular(13.0))
+                                .color(pal.on_surface_variant),
+                        )
+                        .wrap(),
+                    );
+                });
+                ui.add_space(10.0);
+                settings_card(ui, &pal, |ui| {
+                    ui.label(egui::RichText::new(crate::trf!("Teşekkürler", "Thank you")).font(ui_theme::font_medium(15.0)).color(pal.on_surface));
+                    ui.add_space(4.0);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(crate::trf!(
+                                "Masaüstü düzeni, özel indirme klasörü, okuma dilleri, geçmiş temizliği ve diğer tüm PR katkıları için Nyxalium'a teşekkürler!",
+                                "Thank you to Nyxalium for the Desktop layout, custom download folder, reading languages, history cleanup and all the other PR contributions!"
+                            ))
                                 .font(ui_theme::font_regular(13.0))
                                 .color(pal.on_surface_variant),
                         )

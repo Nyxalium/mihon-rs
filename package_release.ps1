@@ -1,5 +1,6 @@
 param(
     [string]$Version = "0.3.0",
+    [string]$Binary = "",
     [switch]$SkipBuild
 )
 
@@ -63,9 +64,13 @@ if (-not $SkipBuild) {
     if ($LASTEXITCODE -ne 0) { throw "cargo build --release failed with exit code $LASTEXITCODE" }
 }
 
-$builtExe = Join-Path $root "target\release\mihon-rs.exe"
+$builtExe = if ($Binary) {
+    if ([System.IO.Path]::IsPathRooted($Binary)) { $Binary } else { Join-Path $root $Binary }
+} else {
+    Join-Path $root "target\release\mihon-rs.exe"
+}
 if (-not (Test-Path $builtExe -PathType Leaf)) {
-    throw "Missing built executable: target\release\mihon-rs.exe (run without -SkipBuild or run build.cmd first)"
+    throw "Missing built executable: $builtExe (run without -SkipBuild or pass -Binary)"
 }
 
 if (Test-Path $stageParent) { Remove-Item -Recurse -Force $stageParent }
