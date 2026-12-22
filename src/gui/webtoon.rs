@@ -184,7 +184,12 @@ impl ReaderApp {
             self.webtoon.go_to(total - 1, 1.0);
             self.record_webtoon_progress(total - 1);
         } else if screens > 0.0 && self.webtoon.at_bottom() {
-            if fresh_key_press(ctx) {
+            if ctx.input(|i| {
+                [Key::PageDown, Key::Space].into_iter().any(|key| {
+                    !bindings.owns_key(key) && settings::pressed_once(i, key)
+                        && (key != Key::Space || !i.modifiers.shift)
+                })
+            }) {
                 self.jump_chapter(ctx, 1);
             }
         } else {
