@@ -47,19 +47,20 @@ fn persist_history(progress: &Progress, meta: &HashMap<String, HistoryManga>) ->
 
 impl ReaderApp {
     /// Browsing a detail page alone must not create a permanent History entry.
-    pub(super) fn remember_source(&mut self, index: usize) {
+    pub(super) fn remember_source(&mut self, index: usize) -> io::Result<()> {
         let m = &self.mangas[index];
         let (Some(source), Some(url)) = (&m.online_source, &m.online_url) else {
-            return;
+            return Ok(());
         };
         if self
             .history_meta
             .get(&m.name)
             .is_some_and(|e| e.source_id == *source && e.online_url == *url)
         {
-            return;
+            return Ok(());
         }
-        self.history_meta.insert(
+        let mut next = self.history_meta.clone();
+        next.insert(
             m.name.clone(),
             HistoryManga {
                 source_id: source.clone(),
@@ -70,7 +71,10 @@ impl ReaderApp {
                 source_label: m.source_label.clone(),
             },
         );
-        save_history_meta(&self.history_meta);
+        let path = history_meta_path().ok_or_else(|| io::Error::other("History storage is unavailable"))?;
+        storage::replace(&path, history_meta_text(&next))?;
+        self.history_meta = next;
+        Ok(())
     }
 
     pub(super) fn erase_history(&mut self, choice: &HistoryDelete) -> Result<(), String> {

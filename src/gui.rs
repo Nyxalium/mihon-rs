@@ -114,7 +114,33 @@ struct ProgressEntry {
 
 /// A chapter is marked as read/watched only once the last page has been reached.
 fn progress_is_completed(entry: &ProgressEntry) -> bool {
-    entry.total > 0 && entry.page + 1 >= entry.total
+    entry.total > 0 && entry.page >= entry.total - 1
+}
+
+/// A navigation request can outlive a failed image load. Only commit the
+/// requested page once its image is on screen, including after a retry.
+#[derive(Default)]
+struct ReadingSession {
+    pending: Option<usize>,
+    finished: bool,
+}
+
+impl ReadingSession {
+    fn open(saved: Option<&ProgressEntry>) -> Self {
+        Self { pending: None, finished: saved.is_some_and(progress_is_completed) }
+    }
+
+    fn displayed(&mut self, page: usize, total: usize, loaded: bool) -> bool {
+        if !loaded || self.pending != Some(page) || page >= total {
+            return false;
+        }
+        self.pending = None;
+        if self.finished || !progress_entry_is_started(page, total) {
+            return false;
+        }
+        self.finished = page == total - 1;
+        true
+    }
 }
 
 /// Merely opening a chapter saves page 0; legacy files may contain such entries. They are not
@@ -141,7 +167,11 @@ impl Progress {
                 return None;
             }
             Some((
-                (parts[0].to_string(), parts[1].to_string()),
+                if parts.get(5) == Some(&"encoded") {
+                    (downloads::decode_name(parts[0]), downloads::decode_name(parts[1]))
+                } else {
+                    (parts[0].to_string(), parts[1].to_string())
+                },
                 ProgressEntry {
                     page: parts[2].parse().ok()?,
                     total: parts[3].parse().ok()?,
@@ -175,14 +205,6 @@ impl Progress {
         latest
     }
 
-    fn last_for(&self, manga: &str) -> Option<(String, usize)> {
-        self.entries
-            .iter()
-            .filter(|((m, _), _)| m == manga)
-            .max_by_key(|(_, entry)| entry.at)
-            .map(|((_, chapter), entry)| (chapter.clone(), entry.page))
-    }
-
     fn set(&mut self, manga: &str, chapter: &str, page: usize, total: usize) {
         self.entries.insert(
             (manga.to_string(), chapter.to_string()),
@@ -200,17 +222,38 @@ impl Progress {
         }
     }
 
+    fn mark(&mut self, manga: &str, chapter: &str, pages: usize, read: bool) -> std::io::Result<()> {
+        let path = self.path.as_ref().ok_or_else(|| std::io::Error::other("History storage is unavailable"))?;
+        let key = (manga.to_owned(), chapter.to_owned());
+        let old = self.entries.remove(&key);
+        if read {
+            // Unopened online chapters have no page list. Store one completed unit
+            // until the reader supplies a real page count, without fetching images.
+            let total = if pages > 0 { pages } else { old.map_or(1, |e| e.total.max(1)) };
+            self.entries.insert(key.clone(), ProgressEntry { page: total - 1, total, at: now_ms() });
+        }
+        if let Err(error) = storage::replace(path, self.to_text()) {
+            self.entries.remove(&key);
+            if let Some(entry) = old {
+                self.entries.insert(key, entry);
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+
     fn to_text(&self) -> String {
         let mut out = String::new();
         for ((manga, chapter), entry) in &self.entries {
-            let clean = |s: &str| s.replace(['\t', '\n', '\r'], " ");
+            // Tag only records that would otherwise break the tab-separated format.
+            // Existing literal percent escapes must stay literal.
+            let special = ['\t', '\n', '\r'];
+            let encoded = manga.contains(special) || chapter.contains(special);
+            let field = |s: &str| if encoded { downloads::encode_name(s) } else { s.to_owned() };
             out.push_str(&format!(
-                "{}\t{}\t{}\t{}\t{}\n",
-                clean(manga),
-                clean(chapter),
-                entry.page,
-                entry.total,
-                entry.at
+                "{}\t{}\t{}\t{}\t{}{}\n",
+                field(manga), field(chapter), entry.page, entry.total, entry.at,
+                if encoded { "\tencoded" } else { "" }
             ));
         }
         out
@@ -1152,6 +1195,7 @@ struct ReaderApp {
     selected_chapter: Option<usize>,
     page: usize,
     page_error: Option<String>,
+    mark_error: Option<String>,
     current: Option<PageTexture>,
     current_key: Option<(usize, usize, usize)>,
     fit_width: bool,
@@ -1253,8 +1297,7 @@ struct ReaderApp {
     preloading_pages: Option<(usize, usize)>,
     /// A failed preload is not repeated on every page; opening the chapter asks again.
     preload_tried: Option<(usize, usize)>,
-    /// The open chapter was read to the end since it was opened.
-    finished_chapter: bool,
+    reading_session: ReadingSession,
     /// Page shown by the fit-width view, which starts every new page at the top.
     fit_width_page: Option<(usize, usize, usize)>,
     page_loading: bool,
@@ -1378,6 +1421,7 @@ impl ReaderApp {
             selected_chapter: None,
             page: 0,
             page_error: None,
+            mark_error: None,
             current: None,
             current_key: None,
             fit_width: saved_fit,
@@ -1471,7 +1515,7 @@ impl ReaderApp {
             page_cache: pages::PageCache::default(),
             preloading_pages: None,
             preload_tried: None,
-            finished_chapter: false,
+            reading_session: ReadingSession::default(),
             fit_width_page: None,
             page_loading: false,
             page_picker_open: false,
@@ -4417,8 +4461,7 @@ impl ReaderApp {
         self.selected_chapter = Some(index);
         self.reader_open = true;
         self.preload_tried = None;
-        self.finished_chapter = page == pages::LAST_PAGE
-            && self.progress.get(&manga_name, &chapter_name).is_some_and(progress_is_completed);
+        self.reading_session = ReadingSession::open(self.progress.get(&manga_name, &chapter_name));
         self.webtoon.open(page);
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
             "{chapter_name} - {manga_name} | mihon-rs"
@@ -4675,18 +4718,19 @@ impl ReaderApp {
             return;
         }
         self.page = page;
-        self.record_progress(page, total);
+        self.reading_session.pending = Some(page);
         self.load_page(ctx);
     }
 
     fn next_page(&mut self, ctx: &egui::Context) {
         let total = self.chapter().map_or(0, |c| c.pages.len());
-        if self.page + 1 < total {
+        if self.page.saturating_add(1) < total {
             self.show_page(ctx, self.page + 1);
         } else {
             if total == 1 && self.current.is_some() {
                 // There is no page turn to record, so moving on is what finishes it.
-                self.record_progress(self.page, total);
+                self.reading_session.pending = Some(self.page);
+                self.record_displayed_page(true);
             }
             self.next_chapter_or_notice(ctx);
         }
@@ -4708,23 +4752,24 @@ impl ReaderApp {
         }
     }
 
+    fn record_displayed_page(&mut self, loaded: bool) {
+        let total = self.chapter().map_or(0, |chapter| chapter.pages.len());
+        if self.reading_session.displayed(self.page, total, loaded) {
+            self.record_progress(self.page, total);
+        }
+    }
+
     fn record_progress(&mut self, page: usize, total: usize) {
         let (Some(manga_idx), Some(chapter_name)) =
             (self.selected_manga, self.chapter().map(|chapter| chapter.name.clone()))
         else {
             return;
         };
-        if page + 1 >= total {
-            self.finished_chapter = true;
-        } else if self.finished_chapter {
-            // Looking back through a chapter that was just finished keeps it read.
-            return;
+        let manga_name = self.mangas[manga_idx].name.clone();
+        if let Err(error) = self.remember_source(manga_idx) {
+            eprintln!("Could not save reading source: {error}");
         }
-        if progress_entry_is_started(page, total) {
-            let manga_name = self.mangas[manga_idx].name.clone();
-            self.remember_source(manga_idx);
-            self.progress.set(&manga_name, &chapter_name, page, total);
-        }
+        self.progress.set(&manga_name, &chapter_name, page, total);
     }
 
     fn jump_chapter(&mut self, ctx: &egui::Context, dir: i32) {
@@ -7091,21 +7136,15 @@ impl ReaderApp {
         } else {
             None
         };
-        let last_progress = self.progress.last_for(&name);
         #[cfg(translation)]
         self.ensure_manga_chapter_translations(manga_idx);
         let manga = &self.mangas[manga_idx];
         let chapters = manga.chapters.as_deref().unwrap_or_default();
-        let continue_idx = last_progress
-            .as_ref()
-            .and_then(|(chapter, _)| chapters.iter().position(|c| &c.name == chapter))
-            .unwrap_or(0);
-        let continue_page = if last_progress.is_some() {
-            last_progress.as_ref().map(|(_, page)| *page).unwrap_or(0)
-        } else {
-            0
-        };
-        let has_progress = last_progress.is_some();
+        let progress: Vec<_> = chapters.iter()
+            .map(|chapter| self.progress.get(&name, &chapter.name))
+            .collect();
+        let start = desktop::details::reading_start(&progress);
+        let has_progress = matches!(start, desktop::details::Start::Resume(..) | desktop::details::Start::Next(_));
         let downloaded_for_manga = self
             .downloaded
             .keys()
@@ -7138,6 +7177,7 @@ impl ReaderApp {
         let mut download_request: Option<usize> = None;
         let mut delete_chapter_request: Option<usize> = None;
         let mut translate_request: Option<usize> = None;
+        let mut mark = None;
         let mut translation_delete_request: Option<usize> = None;
         let can_read = chapters_loaded && !chapters.is_empty() && !chapters_loading;
         egui::ScrollArea::vertical()
@@ -7230,7 +7270,7 @@ impl ReaderApp {
                     )
                     .clicked()
                     {
-                        action = Some((continue_idx, continue_page));
+                        action = Some(start.target());
                     }
                     if has_progress && can_read {
                         ui.add_space(8.0);
@@ -7373,7 +7413,7 @@ impl ReaderApp {
                     ui.add_space(18.0);
                 } else {
                     for (idx, chapter) in chapters.iter().enumerate().rev() {
-                        let progress = self.progress.get(&name, &chapter.name);
+                        let progress = progress[idx];
                         let download = self.chapter_download_state(manga, chapter);
                         #[cfg(translation)]
                         let translation_info = self.chapter_translation_info_for(manga, chapter);
@@ -7390,6 +7430,7 @@ impl ReaderApp {
                             translation_info,
                         );
                         match row_action {
+                            Some(ChapterRowAction::Mark(read)) => mark = Some((idx, read)),
                             Some(ChapterRowAction::Download) => download_request = Some(idx),
                             Some(ChapterRowAction::Delete) => delete_chapter_request = Some(idx),
                             Some(ChapterRowAction::Translate) => translate_request = Some(idx),
@@ -7399,7 +7440,7 @@ impl ReaderApp {
                             None => {}
                         }
                         if open_clicked {
-                            open_request = Some((idx, progress.map_or(0, |p| p.page)));
+                            open_request = Some((idx, progress.filter(|p| !progress_is_completed(p)).map_or(0, |p| p.page)));
                         }
                     }
                 }
@@ -7409,7 +7450,7 @@ impl ReaderApp {
             self.retry_chapters(ctx, manga_idx);
         }
         self.finish_details(ctx, manga_idx, desktop::DetailActions {
-            open: action.or(open_request), download: download_request, delete: delete_chapter_request,
+            mark, open: action.or(open_request), download: download_request, delete: delete_chapter_request,
             add: add_library, remove: remove_library, delete_all: delete_all_downloads,
             translate: translate_request, delete_translation: translation_delete_request,
         });
@@ -7433,10 +7474,32 @@ impl ReaderApp {
         ctx.send_viewport_cmd(egui::ViewportCommand::Title("mihon-rs".to_string()));
     }
 
+    fn mark_chapter(&mut self, manga: usize, index: usize, read: bool) -> std::io::Result<()> {
+        if read {
+            self.remember_source(manga)?;
+        }
+        let title = &self.mangas[manga];
+        let chapter = title.chapters.as_ref().and_then(|c| c.get(index))
+            .ok_or_else(|| std::io::Error::other("Chapter unavailable"))?;
+        self.progress.mark(&title.name, &chapter.name, chapter.pages.len(), read)
+    }
+
     fn finish_details(&mut self, ctx: &egui::Context, manga_idx: usize, actions: desktop::DetailActions) {
         let name = self.mangas[manga_idx].name.clone();
         let pal = self.pal();
-        let desktop::DetailActions { open: open_request, download: download_request, delete: delete_chapter_request,
+        if let Some((index, read)) = actions.mark {
+            self.mark_error = self.mark_chapter(manga_idx, index, read).err().map(|e| e.to_string());
+        }
+        if let Some(error) = self.mark_error.clone() {
+            egui::Window::new(crate::trf!("İlerleme kaydedilemedi", "Could not save progress"))
+                .collapsible(false).resizable(false).show(ctx, |ui| {
+                    ui.label(error);
+                    if ui.button(crate::trf!("Kapat", "Close")).clicked() {
+                        self.mark_error = None;
+                    }
+                });
+        }
+        let desktop::DetailActions { mark: _, open: open_request, download: download_request, delete: delete_chapter_request,
             add: add_library, remove: remove_library, delete_all: delete_all_downloads,
             translate: translate_request, delete_translation: delete_translation_request } = actions;
         #[cfg(translation)]
@@ -8001,9 +8064,11 @@ impl ReaderApp {
                             pal.on_surface_variant,
                         );
                         let shown = (*page + 1).min((*total).max(1));
-                        let meta = crate::trf!("Sayfa {shown}/{}  •  {}  •  devam et", "Page {shown}/{}  •  {}  •  continue", (*total).max(1),
-                            format_ago(now, *at)
-                        );
+                        let meta = if shown == *total {
+                            crate::trf!("Tamamlandı  •  {}", "Finished  •  {}", format_ago(now, *at))
+                        } else {
+                            crate::trf!("Sayfa {shown}/{}  •  {}  •  devam et", "Page {shown}/{}  •  {}  •  continue", total, format_ago(now, *at))
+                        };
                         let meta_font = ui_theme::font_regular(12.0);
                         let meta = ui_theme::ellipsize(ctx, &meta, &meta_font, max_w);
                         ui.painter().text(
@@ -8030,7 +8095,8 @@ impl ReaderApp {
                         if del_resp.clicked() {
                             delete_request = Some((manga_name.clone(), chapter_name.clone()));
                         } else if response.clicked() {
-                            open_request = Some((manga_name.clone(), chapter_name.clone(), *page));
+                            let resume = if shown == *total { 0 } else { *page };
+                            open_request = Some((manga_name.clone(), chapter_name.clone(), resume));
                         }
                         if (response.hovered() && !over_trash) || del_resp.hovered() {
                             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -11285,6 +11351,7 @@ impl ReaderApp {
             return;
         }
         let reverse = self.reading_mode == ReadingMode::Rtl;
+        self.record_displayed_page(self.current.is_some());
         if let Some(page) = self.current.clone() {
             let (wf, hf) = (page.size[0] as f32, page.size[1] as f32);
             if self.fit_width {
@@ -11635,6 +11702,7 @@ fn chapter_translation_tooltip(info: ChapterTranslationInfo, clickable: bool) ->
 
 #[derive(Clone, Copy)]
 enum ChapterRowAction {
+    Mark(bool),
     Download,
     Delete,
     Translate,
@@ -11745,7 +11813,23 @@ fn chapter_row(
             "Delete saved translation"
         )));
     }
-    let row_action = if translate_response.as_ref().is_some_and(|resp| resp.clicked())
+    let mut mark = None;
+    main_response.context_menu(|ui| {
+        ui.set_min_width(160.0);
+        if !progress.is_some_and(progress_is_completed)
+            && ui.button(crate::trf!("Okundu olarak işaretle", "Mark as read")).clicked()
+        {
+            mark = Some(true);
+            ui.close_menu();
+        }
+        if progress.is_some() && ui.button(crate::trf!("Okunmadı olarak işaretle", "Mark as unread")).clicked() {
+            mark = Some(false);
+            ui.close_menu();
+        }
+    });
+    let row_action = if let Some(read) = mark {
+        Some(ChapterRowAction::Mark(read))
+    } else if translate_response.as_ref().is_some_and(|resp| resp.clicked())
         && translation_clickable
     {
         Some(ChapterRowAction::Translate)
@@ -13829,6 +13913,25 @@ mod tests {
     }
 
     #[test]
+    fn only_a_loaded_requested_page_can_finish_a_chapter() {
+        let mut session = ReadingSession::default();
+        assert!(!session.displayed(2, 3, true));
+        session.pending = Some(2);
+        assert!(!session.displayed(2, 3, false));
+        assert!(!session.displayed(1, 3, true));
+        assert!(!session.finished);
+        assert!(session.displayed(2, 3, true));
+        assert!(session.finished);
+        assert!(!session.displayed(2, 3, true));
+
+        let saved = ProgressEntry { page: 2, total: 3, at: 7 };
+        let mut resumed = ReadingSession::open(Some(&saved));
+        resumed.pending = Some(1);
+        assert!(!resumed.displayed(1, 3, true));
+        assert!(resumed.finished);
+    }
+
+    #[test]
     fn another_key_does_not_turn_a_repeat_into_a_new_press() {
         let mut input = egui::InputState::default();
         for (key, repeat) in [(egui::Key::PageDown, true), (egui::Key::Escape, true),
@@ -13839,6 +13942,41 @@ mod tests {
             assert_eq!(settings::pressed_once(&input, key), !repeat);
         }
         assert!(!settings::pressed_once(&input, egui::Key::PageDown));
+    }
+
+    #[test]
+    fn progress_names_with_control_characters_round_trip_beside_legacy_percent_signs() {
+        let path = std::env::temp_dir().join(format!("mihon-names-{}.tsv", std::process::id()));
+        fs::write(&path, "A%09B\tOne%0A\t2\t3\t1\n").unwrap();
+        let mut log = Progress::from_path(Some(path.clone()));
+        log.mark("A\tB", "One\n", 8, true).unwrap();
+        let log = Progress::from_path(Some(path.clone()));
+        assert_eq!(log.get("A%09B", "One%0A").unwrap().page, 2);
+        assert_eq!(log.get("A\tB", "One\n").unwrap().page, 7);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn manual_read_state_survives_reload_and_failed_writes_preserve_progress() {
+        let dir = std::env::temp_dir().join(format!("mihon-mark-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("progress.tsv");
+        let mut log = Progress::from_path(Some(path.clone()));
+        log.set("A", "one", 4, 10);
+        log.mark("A", "one", 0, true).unwrap();
+        log.mark("B", "two", 0, true).unwrap();
+        let mut log = Progress::from_path(Some(path.clone()));
+        assert_eq!(log.get("A", "one").unwrap().page, 9);
+        assert!(progress_is_completed(log.get("B", "two").unwrap()));
+        log.mark("A", "one", 10, false).unwrap();
+        let mut log = Progress::from_path(Some(path));
+        assert!(log.get("A", "one").is_none());
+        log.path = Some(dir.clone());
+        assert!(log.mark("B", "two", 0, false).is_err());
+        assert!(progress_is_completed(log.get("B", "two").unwrap()));
+        assert!(log.mark("A", "one", 10, true).is_err());
+        assert!(log.get("A", "one").is_none());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

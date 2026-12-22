@@ -149,15 +149,14 @@ impl ReaderApp {
 
     pub(super) fn webtoon_jump(&mut self, page: usize) {
         self.webtoon.go_to(page, 0.0);
-        self.record_webtoon_progress(page);
+        self.request_webtoon_progress(page);
     }
 
-    /// Saves reading progress when the view actually moves to another page; merely opening a
+    /// Requests a progress update when the view actually moves to another page; merely opening a
     /// chapter does not create a progress entry.
-    fn record_webtoon_progress(&mut self, page: usize) {
+    fn request_webtoon_progress(&mut self, page: usize) {
         self.page = page;
-        let total = self.chapter().map_or(0, |chapter| chapter.pages.len());
-        self.record_progress(page, total);
+        self.reading_session.pending = Some(page);
     }
 
     pub(super) fn webtoon_keys(&mut self, ctx: &egui::Context) {
@@ -182,7 +181,7 @@ impl ReaderApp {
             self.webtoon_jump(0);
         } else if end {
             self.webtoon.go_to(total - 1, 1.0);
-            self.record_webtoon_progress(total - 1);
+            self.request_webtoon_progress(total - 1);
         } else if screens > 0.0 && self.webtoon.at_bottom() {
             if ctx.input(|i| {
                 [Key::PageDown, Key::Space].into_iter().any(|key| {
@@ -364,7 +363,7 @@ impl ReaderApp {
 
         let offset = output.state.offset.y;
         let view = egui::Rangef::new(offset, offset + view_height);
-        let moved = (offset - expected).abs() > 0.5;
+        let moved = offset != expected;
         if moved {
             self.webtoon.place =
                 place_at(&tops, view, |page| self.webtoon.sizes.contains_key(&page));
@@ -386,8 +385,10 @@ impl ReaderApp {
         };
         if focus != self.webtoon.focus || (finished && total == 1 && self.page_unread(0)) {
             self.webtoon.focus = focus;
-            self.record_webtoon_progress(focus);
+            self.request_webtoon_progress(focus);
         }
+
+        self.record_displayed_page(self.webtoon.textures.contains_key(&focus));
 
         let keep = pages_around(
             &tops,

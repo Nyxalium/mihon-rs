@@ -269,6 +269,21 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_source_save_leaves_the_chapter_unread_and_can_be_retried() {
+        let mut app = TestApp::new("mark-source");
+        let index = app.add_online("Online", Some(&["First"]));
+        let path = history_meta_path().unwrap();
+        fs::create_dir_all(&path).unwrap();
+        assert!(app.mark_chapter(index, 0, true).is_err());
+        assert!(app.progress.get("Online", "First").is_none());
+        assert!(!app.history_meta.contains_key("Online"));
+        fs::remove_dir(&path).unwrap();
+        app.mark_chapter(index, 0, true).unwrap();
+        assert_eq!(load_history_meta()["Online"].online_url, "/Online");
+        assert!(progress_is_completed(Progress::load().get("Online", "First").unwrap()));
+    }
+
+    #[test]
     fn dropping_a_folder_keeps_the_open_title_and_its_reader() {
         // One title comes from a search only, the other is saved in the library.
         for saved in [false, true] {
