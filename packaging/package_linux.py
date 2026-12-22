@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Assemble the Linux x64 release tarball (mihon-rs + bridge runtime + Linux JRE + docs).
+"""Assemble the Linux x64 release tarball (mihon-rs + translation models + bridge runtime + Linux JRE + docs).
 
 Typical use:
   * On Linux (after bridge/build_bridge.sh and bridge/build_suwayomi.sh):
@@ -19,7 +19,7 @@ import shutil
 import tarfile
 import time
 
-VERSION = "0.3.0"
+VERSION = "0.3.1"
 NAME = "mihon-rs-linux-x64"
 SUWAYOMI_PREFIX = "Suwayomi-Server-v2.4.2373-linux-x64/jre/"
 EXEC_FILES = {"mihon-rs", "run.sh", "bridge/jre/bin/java", "bridge/jre/lib/jspawnhelper"}
@@ -85,6 +85,12 @@ def build_stage(root, stage, args):
     with open(os.path.join(lib, "OKUBENI.txt"), "w", encoding="utf-8", newline="\n") as f:
         f.write("Yerel manga klasorlerinizi buraya koyabilirsiniz / Put your local manga folders here.\n")
         f.write("Ornek: library/Manga Adi/Bolum 1/001.jpg veya library/Manga Adi/Bolum 1.cbz\n")
+
+    models_src = os.path.abspath(args.models) if args.models else os.path.join(root, "models")
+    for required in ("detection/detector-v4-s_int8.onnx", "inpainting/aot.onnx", "ocr"):
+        if not os.path.exists(os.path.join(models_src, required)):
+            raise SystemExit(f"missing translation model data under {models_src}: {required}")
+    copy_tree(models_src, os.path.join(stage, "models"))
 
     bridge = os.path.join(stage, "bridge")
     os.makedirs(bridge, exist_ok=True)
@@ -173,6 +179,7 @@ def build_tar(stage, out, sums):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--binary", required=True, help="path to the Linux x86_64 mihon-rs executable")
+    parser.add_argument("--models", help="translation models directory to bundle (default: ./models)")
     parser.add_argument("--suwayomi-tarball", help="official Suwayomi-Server-v2.4.2373-linux-x64.tar.gz (for the Linux JRE)")
     parser.add_argument("--jre-from", help="existing Linux JRE directory (used with --skip-bridge-populate)")
     parser.add_argument("--skip-bridge-populate", action="store_true", help="reuse in-tree bridge/ built on Linux")

@@ -32,10 +32,12 @@ extension workflow, written in Rust with egui/eframe.
 - **Page jump:** click the page counter in the reader top bar to open a page picker with slider,
   numeric input, First/Last and Go buttons. Works in paged and Webtoon modes (Webtoon loads missing
   pages up to the target and scrolls there).
-- **On-device translation (Windows, downloaded chapters only):** OCR + translation + inpainting with
-  the embedded `comic-translate-core` crate and bundled ONNX models; no separate translation app.
-  Works for CBZ chapters in the active downloads folder (default `%LOCALAPPDATA%\mihon-rs\downloads`,
-  customizable in **Settings → Downloads**).
+- **On-device translation (Windows and Linux, downloaded chapters only):** OCR + translation +
+  inpainting with the embedded `comic-translate-core` crate and bundled ONNX models; no separate
+  translation app. Works on Windows (DirectML GPU with CPU fallback) and Linux (CPU ONNX Runtime);
+  models are bundled in both release archives. Works for CBZ chapters in the active downloads folder
+  (Windows default `%LOCALAPPDATA%\mihon-rs\downloads`, Linux default
+  `~/.local/share/mihon-rs/downloads`; customizable in **Settings → Downloads**).
   - Translate button in the reader header (Classic and Desktop; paged + Webtoon) and batch
     translation from the chapter list of downloaded chapters without opening the reader. Circular
     progress ring shows percentage; rows and the reader header show `translated / total` and
@@ -62,8 +64,8 @@ extension workflow, written in Rust with egui/eframe.
 
 ## Requirements
 
-- Windows 10/11 x64, or a Linux x64 desktop with OpenGL and X11/Wayland (Ubuntu 20.04+ / Debian 11+
-  or similar).
+- Windows 10/11 x64, or a Linux x64 desktop with OpenGL and X11/Wayland (Ubuntu 22.04+ / Debian 12+
+  or similar, glibc 2.35+ and libstdc++6; required for the CPU ONNX Runtime translation engine).
 - For Cloudflare/Turnstile-protected sources, one of Microsoft Edge, Google Chrome, Chromium or Brave
   must be installed (the app opens it hidden off-screen only when a challenge needs solving).
 - End users do **not** need Java or Rust: the release archives bundle the JRE and Java bridge.
@@ -80,7 +82,8 @@ extension workflow, written in Rust with egui/eframe.
 
 **Linux x64**
 1. Download `mihon-rs-linux-x64-<version>.tar.gz` from GitHub Releases.
-2. Extract it and run `chmod +x run.sh mihon-rs bridge/jre/bin/java && ./run.sh`.
+2. Extract it (keep `models/` next to `mihon-rs`) and run
+   `chmod +x run.sh mihon-rs bridge/jre/bin/java && ./run.sh`.
 
 Both platforms start with an empty library and empty extension catalog.
 
@@ -108,9 +111,10 @@ library/
 
 User data is stored in `%LOCALAPPDATA%\mihon-rs` on Windows and in `~/.local/share/mihon-rs` (or
 `$XDG_DATA_HOME/mihon-rs`) on Linux: settings, library records, progress, icons and cached
-thumbnails. Downloaded chapters are stored in the active downloads folder (default
-`%LOCALAPPDATA%\mihon-rs\downloads`, changeable in Settings → Downloads). Delete the user data
-folder to reset the app. Never publish this folder.
+thumbnails. Downloaded chapters are stored in the active downloads folder (Windows default
+`%LOCALAPPDATA%\mihon-rs\downloads`, Linux default `~/.local/share/mihon-rs/downloads`; changeable in
+Settings → Downloads). Translation caches live under `<data folder>/translations/v1/`. Delete the user
+data folder to reset the app. Never publish this folder.
 
 ## Build from source
 
@@ -122,11 +126,11 @@ archives; large runtime files are intentionally excluded from Git. On Linux use 
 and `bridge/build_suwayomi.sh`; on Windows use `bridge\build_bridge.cmd` and
 `bridge\build_suwayomi.cmd`. See `KURULUM.en.md` and `packaging/linux-release.yml` for Linux details.
 
-For the Windows-only translation feature, `package_release.ps1` also requires the local
-`models/` folder (`detection`, `inpainting`, `ocr` ONNX models and dictionaries) and
-`translate-runtime/` DLLs (`DirectML.dll`, `dxcompiler.dll`, `dxil.dll`, `webgpu_dawn.dll`);
-they are excluded from Git and copied next to the executable into the release ZIP. The Linux
-archive does not include translation models/DLLs.
+For translation, `package_release.ps1` requires the local `models/` folder (`detection`, `inpainting`,
+`ocr` ONNX models and dictionaries) plus `translate-runtime/` DLLs (`DirectML.dll`, `dxcompiler.dll`,
+`dxil.dll`, `webgpu_dawn.dll`); they are excluded from Git and copied next to the executable into the
+Windows ZIP. `packaging/package_linux.py` bundles the same `models/` folder into the Linux archive
+(CPU ONNX Runtime; no Windows DLLs are included).
 
 ```powershell
 cargo build --release
@@ -142,7 +146,7 @@ Tests:
 Release packaging (creates ZIP + SHA-256 in `dist/`):
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\package_release.ps1 -Version 0.3.0
+powershell -ExecutionPolicy Bypass -File .\package_release.ps1 -Version 0.3.1
 ```
 
 ## Documentation

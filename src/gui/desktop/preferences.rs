@@ -350,7 +350,7 @@ impl ReaderApp {
                 },
             );
         });
-        #[cfg(windows)]
+        #[cfg(translation)]
         let translation_languages_changed = draft.translation_source
             != self.settings.translation_source
             || draft.translation_target != self.settings.translation_target;
@@ -363,7 +363,7 @@ impl ReaderApp {
             }
             self.settings = draft;
             self.settings.save();
-            #[cfg(windows)]
+            #[cfg(translation)]
             if translation_languages_changed {
                 self.cancel_stale_translation_jobs();
             }
@@ -430,15 +430,15 @@ impl ReaderApp {
             &mut s.show_nsfw,
             s.reduce_motion,
         );
-        #[cfg(windows)]
+        #[cfg(translation)]
         {
             section(ui, p, tr("Çeviri", "Translation"));
             ui.add_space(8.);
             text(
                 ui,
                 tr(
-                    "Sayfa çevirisi yalnızca indirilmiş bölümlerde kullanılabilir (Windows). Kaynak ve hedef dili seçin; okuyucudaki Çevir düğmesiyle sayfayı çevirin.",
-                    "Page translation is available only for downloaded chapters (Windows). Pick source and target languages, then translate pages with the Translate button in the reader.",
+                    "Sayfa çevirisi yalnızca indirilmiş bölümlerde kullanılabilir. Kaynak ve hedef dili seçin; okuyucudaki Çevir düğmesiyle sayfayı çevirin.",
+                    "Page translation is available only for downloaded chapters. Pick source and target languages, then translate pages with the Translate button in the reader.",
                 ),
                 13.,
                 p.on_surface_variant,

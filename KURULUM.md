@@ -2,9 +2,10 @@
 
 ## Linux x64
 
-1. `mihon-rs-linux-x64-<sürüm>.tar.gz` dosyasını indirip çıkarın.
+1. `mihon-rs-linux-x64-<sürüm>.tar.gz` dosyasını indirip çıkarın (`models/` klasörü `mihon-rs` yanında kalsın).
 2. `chmod +x run.sh mihon-rs bridge/jre/bin/java` ve ardından `./run.sh` çalıştırın.
-3. Gereksinim: OpenGL ve X11/Wayland destekli Linux x64 masaüstü (Ubuntu 20.04+ / Debian 11+ veya benzeri).
+3. Gereksinim: OpenGL ve X11/Wayland destekli Linux x64 masaüstü (Ubuntu 22.04+ / Debian 12+ veya daha yeni,
+   glibc 2.35+ ve libstdc++6; CPU ONNX Runtime çeviri motoru için gerekir).
    Debian/Ubuntu'da eksik kütüphaneler için:
    `sudo apt-get install -y libgl1 libegl1 libxkbcommon0 libxkbcommon-x11-0 libx11-6 libxcursor1 libxi6 libxrandr2`
 4. Bulut doğrulaması (Cloudflare/Turnstile) için **Google Chrome, Chromium, Microsoft Edge veya Brave**
@@ -34,12 +35,15 @@ Ayrıntılı İngilizce kurulum: `KURULUM.en.md`.
    seçin (dosya imzasızdır).
 4. Program ilk açılışta boş bir kütüphane ve boş bir uzantı kataloğuyla gelir.
 
-### Uygulama içi çeviri (yalnızca Windows)
+### Uygulama içi çeviri (Windows ve Linux)
 
 Windows ZIP'i çeviri modellerini (`models/`) ve GPU çalışma zamanı DLL'lerini exe'nin yanına paketler.
+Linux TAR.GZ aynı `models/` klasörünü `mihon-rs` yanına ekler ve CPU ONNX Runtime kullanır (Windows
+DLL'leri gerekmez).
 
 - Çeviri **yalnızca önceden indirilmiş bölümlerde** (etkin indirme klasöründeki CBZ dosyaları;
-  varsayılan `%LOCALAPPDATA%\mihon-rs\downloads`, **Ayarlar → İndirilenler** bölümünden değiştirilebilir)
+  Windows varsayılanı `%LOCALAPPDATA%\mihon-rs\downloads`, Linux varsayılanı
+  `~/.local/share/mihon-rs/downloads`; **Ayarlar → İndirilenler** bölümünden değiştirilebilir)
   kullanılabilir. Çevrimiçi sayfalar, indirilmemiş bölümler ve yerel kütüphane klasörleri kapsam dışıdır.
 - İndirilmiş bir bölümü açıp okuyucu üst çubuğundaki **Çevir** düğmesine basın (Klasik ve Masaüstü
   düzenlerinde; sayfa ve Webtoon modları desteklenir). Ya da manga detay ekranında indirilmiş bölüm
@@ -48,13 +52,15 @@ Windows ZIP'i çeviri modellerini (`models/`) ve GPU çalışma zamanı DLL'leri
   Çalışırken daireye veya okuyucudaki **İptal** düğmesine basmak çeviriyi durdurur; tamamlanmış sayfalar korunur.
   Çöp kutusu simgesi (onaydan sonra) o bölümün kayıtlı tüm çevirilerini siler. İndirilen bölümleri silmek ve
   **Seriyi unut** işlemi de o bölümlerin kayıtlı çevirilerini kaldırır.
-- Çevrilen sayfalar `%LOCALAPPDATA%\mihon-rs\translations\v1\` altında saklanır (indirme klasörüne göre
-  ayrılır; farklı klasörlerdeki aynı adlı bölümler çakışmaz) ve bölümü veya uygulamayı yeniden açtığınızda
-  otomatik yüklenir. İndirme klasörü taşındığında kayıtlı çeviriler de birlikte taşınır.
+- Çevrilen sayfalar `<veri klasörü>/translations/v1/` altında saklanır (Windows'ta
+  `%LOCALAPPDATA%\mihon-rs\translations\v1\`, Linux'ta `~/.local/share/mihon-rs/translations/v1/`;
+  indirme klasörüne göre ayrılır; farklı klasörlerdeki aynı adlı bölümler çakışmaz) ve bölümü veya
+  uygulamayı yeniden açtığınızda otomatik yüklenir. İndirme klasörü taşındığında kayıtlı çeviriler de
+  birlikte taşınır.
 - Kaynak/hedef dili **Ayarlar → Çeviri** (Klasik) veya **Ayarlar → Diller → Çeviri** (Masaüstü; varsayılan
   Japonca → Türkçe) bölümünden seçin. Metin çevirisi Google Translate kullanır, bu yüzden internet gerekir;
-  tespit/OCR/inpainting cihazda ONNX Runtime ile çalışır (DirectML GPU, gerekirse CPU'ya düşer). İlk çeviride
-  modeller yüklenir (birkaç saniye). Linux sürümünde çeviri bulunmaz.
+  tespit/OCR/inpainting cihazda ONNX Runtime ile çalışır (Windows'ta DirectML GPU, gerekirse CPU'ya düşer;
+  Linux'ta CPU). İlk çeviride modeller yüklenir (birkaç saniye).
 
 ## Uzantıları ekleme / Adding extensions
 
@@ -98,9 +104,11 @@ indirme klasörü **Ayarlar → İndirilenler** bölümündedir.
 - Kütüphane, ayarlar, okuma ilerlemesi, indirilen bölümler ve eklentiler kullanıcı profilinde tutulur:
   `%LOCALAPPDATA%\mihon-rs` (Linux'ta `~/.local/share/mihon-rs` veya `$XDG_DATA_HOME/mihon-rs`).
 - Programı silmek için uygulamayı kapatıp bu klasörü ve uygulama klasörünü silebilirsiniz.
-- İndirilen bölümler etkin indirme klasöründe (varsayılan `%LOCALAPPDATA%\mihon-rs\downloads`,
-  **Ayarlar → İndirilenler** bölümünden değiştirilebilir) CBZ olarak saklanır.
-- Çevrilmiş sayfalar `%LOCALAPPDATA%\mihon-rs\translations\v1\` altında JPEG olarak saklanır.
+- İndirilen bölümler etkin indirme klasöründe (Windows varsayılanı `%LOCALAPPDATA%\mihon-rs\downloads`,
+  Linux varsayılanı `~/.local/share/mihon-rs/downloads`; **Ayarlar → İndirilenler** bölümünden
+  değiştirilebilir) CBZ olarak saklanır.
+- Çevrilmiş sayfalar `<veri klasörü>/translations/v1/` altında JPEG olarak saklanır (Windows'ta
+  `%LOCALAPPDATA%\mihon-rs\translations\v1\`, Linux'ta `~/.local/share/mihon-rs/translations/v1/`).
 - Yedek almak için uygulamayı kapatıp `%LOCALAPPDATA%\mihon-rs` klasörünü kopyalamanız yeterlidir.
 
 ## Sorun giderme / Troubleshooting

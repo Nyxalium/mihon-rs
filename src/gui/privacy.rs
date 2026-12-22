@@ -96,7 +96,7 @@ impl ReaderApp {
             if !self.download_active.is_empty() || !self.download_queue.is_empty() {
                 return Err(io::Error::other("Finish or cancel active downloads first."));
             }
-            #[cfg(windows)]
+            #[cfg(translation)]
             if self.translation_busy() {
                 return Err(io::Error::other("Finish or cancel active translations first."));
             }
@@ -127,7 +127,7 @@ impl ReaderApp {
             self.cover_failed.remove(&key);
         }
         if let HistoryDelete::Series(name, _, true) = choice {
-            #[cfg(windows)]
+            #[cfg(translation)]
             let translation_paths: Vec<PathBuf> = self
                 .downloaded
                 .iter()
@@ -135,7 +135,7 @@ impl ReaderApp {
                 .map(|(_, path)| path.clone())
                 .collect();
             downloads::forget_series(&self.download_root, name)?;
-            #[cfg(windows)]
+            #[cfg(translation)]
             {
                 for path in &translation_paths {
                     self.forget_chapter_translations(path);

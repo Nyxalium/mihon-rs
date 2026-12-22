@@ -6,7 +6,7 @@ license = "Apache-2.0"
 description = "Embedded comic/manga/webtoon translation core (ONNX detection, OCR, translation, inpainting, rendering)"
 
 [features]
-default = ["dml"]
+default = []
 # Windows DirectML GPU inference (falls back to CPU).
 dml = ["ort/directml"]
 # Cross-vendor GPU inference (ONNX Runtime WebGPU EP).
@@ -21,4 +21,9 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 imageproc = "0.25"
 ab_glyph = "0.2"
 serde_json = "1"
-ureq = { version = "2", default-features = false, features = ["json", "native-tls", "tls", "gzip"] }
+
+[target.'cfg(windows)'.dependencies]
+ureq = { version = "2", default-features = false, features = ["json", "native-tls", "gzip"] }
+
+[target.'cfg(not(windows))'.dependencies]
+ureq = { version = "2", default-features = false, features = ["json", "tls", "gzip"] }

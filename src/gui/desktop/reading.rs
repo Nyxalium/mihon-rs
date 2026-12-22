@@ -7,9 +7,9 @@ impl ReaderApp {
         ctx: &Context,
         p: &Palette,
     ) {
-        #[cfg(windows)]
+        #[cfg(translation)]
         let translation_state = self.reader_translation_ui_state();
-        #[cfg(windows)]
+        #[cfg(translation)]
         let mut translation_clicks = ReaderTranslationUiClicks::default();
         ui.allocate_ui_with_layout(
             vec2(ui.available_width(), 54.),
@@ -30,9 +30,9 @@ impl ReaderApp {
                 };
                 let font = font_medium(16.);
                 let chapter = self.chapter().map_or("", |c| c.name.as_str());
-                #[cfg(windows)]
+                #[cfg(translation)]
                 let mut reserved = 250.0;
-                #[cfg(windows)]
+                #[cfg(translation)]
                 {
                     if translation_state.info.is_some_and(|info| info.total > 0) {
                         reserved += 260.0;
@@ -47,7 +47,7 @@ impl ReaderApp {
                         reserved += 46.0;
                     }
                 }
-                #[cfg(not(windows))]
+                #[cfg(not(translation))]
                 let reserved = 250.0;
                 let label = ui_theme::ellipsize(
                     ctx,
@@ -73,7 +73,7 @@ impl ReaderApp {
                             self.set_reading_mode(ctx, mode)
                         }
                     }
-                    #[cfg(windows)]
+                    #[cfg(translation)]
                     {
                         let clicks = reader_translation_controls_ui(ui, p, translation_state);
                         if clicks.toggle {
@@ -89,7 +89,7 @@ impl ReaderApp {
                 });
             },
         );
-        #[cfg(windows)]
+        #[cfg(translation)]
         self.apply_reader_translation_clicks(ctx, translation_clicks);
     }
 

@@ -180,7 +180,7 @@ impl ReaderApp {
                 self.folder.pending = path;
             }
             Ok(Outcome::Updated(path, warning)) => {
-                #[cfg(windows)]
+                #[cfg(translation)]
                 let warning = {
                     let old_root = self.download_root.clone();
                     self.reset_translation_for_root_change(ctx);
@@ -198,7 +198,7 @@ impl ReaderApp {
                         (a, b) => a.or(b),
                     }
                 };
-                #[cfg(not(windows))]
+                #[cfg(not(translation))]
                 let _ = ctx;
                 self.download_root = path;
                 self.folder = Folder {
@@ -214,9 +214,9 @@ impl ReaderApp {
     pub(super) fn folder_controls(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let label = self.download_root.display().to_string();
         let downloading = !self.download_active.is_empty() || !self.download_queue.is_empty();
-        #[cfg(windows)]
+        #[cfg(translation)]
         let translating = self.translation_busy();
-        #[cfg(not(windows))]
+        #[cfg(not(translation))]
         let translating = false;
         let active = downloading || translating;
         ui.add(

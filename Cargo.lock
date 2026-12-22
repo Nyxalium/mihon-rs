@@ -1968,7 +1968,7 @@ dependencies = [
 
 [[package]]
 name = "mihon-rs"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "chrono",
  "comic-translate-core",

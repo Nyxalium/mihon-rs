@@ -61,12 +61,12 @@ Direct dependencies (check the linked crates for their transitive dependencies):
 | native-tls / schannel (via ureq, Windows) | MIT OR Apache-2.0 |
 | rustls / webpki-roots (via ureq, Linux) | MIT OR Apache-2.0 |
 | x11-dl / wayland-client / glutin (via eframe, Linux) | MIT |
-| ort 2.0.0-rc.10 (ONNX Runtime bindings, Windows translation) | MIT OR Apache-2.0 |
-| ndarray 0.16 (via ort, Windows translation) | MIT OR Apache-2.0 |
-| imageproc 0.25 (Windows translation) | MIT |
-| ab_glyph 0.2 (Windows translation) | MIT OR Apache-2.0 |
+| ort 2.0.0-rc.10 (ONNX Runtime bindings, translation) | MIT OR Apache-2.0 |
+| ndarray 0.16 (via ort, translation) | MIT OR Apache-2.0 |
+| imageproc 0.25 (translation) | MIT |
+| ab_glyph 0.2 (translation) | MIT OR Apache-2.0 |
 
-## Translation core, models and runtime DLLs (Windows)
+## Translation core, models and runtime DLLs (Windows and Linux)
 
 - **comic-translate-core / translate-core:** Rust source under `translate-core/` derived from the
   Comic Translate Rust core (on-device RT-DETR-v2 text/bubble detection, PP-OCRv5/v6 recognition,
@@ -74,18 +74,23 @@ Direct dependencies (check the linked crates for their transitive dependencies):
   project's Apache-2.0 source tree; the upstream Comic Translate project is
   https://github.com/ogkalu2/comic-translate.
 - **ONNX Runtime:** https://github.com/microsoft/onnxruntime (MIT License). Linked into the Windows
-  executable via the `ort` crate with the DirectML execution provider.
-- **ONNX models:** bundled only in the Windows release ZIP under `models/` (detection
+  executable via the `ort` crate with the DirectML execution provider; linked statically into the
+  Linux executable from ort's prebuilt CPU ONNX Runtime library (requires the system `libstdc++6`
+  and glibc 2.35+ at runtime).
+- **ONNX models:** bundled in the Windows ZIP and Linux TAR.GZ under `models/` (detection
   `detector-v4-s_int8.onnx`, inpainting `aot.onnx`, OCR PP-OCRv5/PP-OCRv6 recognition models and
   dictionaries). They are inference weights used with ONNX Runtime; their upstream licenses/terms
   apply. They are excluded from the git repository.
-- **Runtime DLLs:** `DirectML.dll`, `dxcompiler.dll`, `dxil.dll` (Microsoft DirectML / DirectX
-  Shader Compiler redistributables) and `webgpu_dawn.dll` (Dawn, BSD-3-Clause) are placed next to
-  `mihon-rs.exe` in the Windows ZIP for GPU inference. They are excluded from the git repository.
+- **Runtime DLLs (Windows only):** `DirectML.dll`, `dxcompiler.dll`, `dxil.dll` (Microsoft DirectML /
+  DirectX Shader Compiler redistributables) and `webgpu_dawn.dll` (Dawn, BSD-3-Clause) are placed
+  next to `mihon-rs.exe` in the Windows ZIP for GPU inference. They are excluded from the git
+  repository. The Linux archive uses CPU ONNX Runtime and contains no Windows DLLs.
 - **Translation text:** the default backend sends OCR-extracted text to Google Translate over HTTPS;
   an internet connection is required. No API key is bundled.
-- **Translation cache:** saved pages live under `%LOCALAPPDATA%\mihon-rs\translations\v1\` and are
-  scoped per downloads folder so folders with equally named chapters do not share translations.
+- **Translation cache:** saved pages live under `<data folder>/translations/v1/`
+  (`%LOCALAPPDATA%\mihon-rs\translations\v1\` on Windows, `~/.local/share/mihon-rs/translations/v1/`
+  or `$XDG_DATA_HOME/mihon-rs/translations/v1/` on Linux) and are scoped per downloads folder so
+  folders with equally named chapters do not share translations.
 
 ## Android extensions
 

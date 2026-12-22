@@ -4,7 +4,33 @@ use std::process::Command;
 fn main() {
     println!("cargo:rerun-if-changed=assets/app.rc");
     println!("cargo:rerun-if-changed=assets/logo.ico");
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+    println!("cargo:rustc-check-cfg=cfg(translation)");
+    println!("cargo:rerun-if-env-changed=MIHON_LINUX_LIBSTDCXX");
+    let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    if target_os == "windows" || target_os == "linux" {
+        println!("cargo:rustc-cfg=translation");
+    }
+    if target_os == "linux"
+        && std::env::var("HOST").ok().as_deref() != Some("x86_64-unknown-linux-gnu")
+    {
+        let explicit = std::env::var_os("MIHON_LINUX_LIBSTDCXX").map(PathBuf::from);
+        let default = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("linux-syslibs")
+            .join("libstdc++.so");
+        let lib = explicit
+            .filter(|path| path.is_file())
+            .or_else(|| default.is_file().then_some(default));
+        if let Some(lib) = lib {
+            println!(
+                "cargo:rustc-link-arg-bins={}",
+                lib.to_string_lossy().replace('\\', "/")
+            );
+        } else {
+            println!("cargo:warning=Linux cross build: provide a Linux libstdc++.so at target/linux-syslibs/libstdc++.so or in MIHON_LINUX_LIBSTDCXX");
+        }
+    }
+    if target_os != "windows" {
         return;
     }
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());

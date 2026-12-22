@@ -9,13 +9,16 @@
 4. No Java or Rust is required; the release bundles the runtime. Edge/Chrome/Brave is needed only for
    Cloudflare/Turnstile-protected sources (opened hidden off-screen when needed).
 
-### In-app translation (Windows only)
+### In-app translation (Windows and Linux)
 
 The Windows ZIP bundles the translation models (`models/`) and GPU runtime DLLs (`DirectML.dll`,
-`dxcompiler.dll`, `dxil.dll`, `webgpu_dawn.dll`) next to `mihon-rs.exe`; keep them together.
+`dxcompiler.dll`, `dxil.dll`, `webgpu_dawn.dll`) next to `mihon-rs.exe`; keep them together. The Linux
+TAR.GZ bundles the same `models/` folder next to `mihon-rs` and uses CPU ONNX Runtime (no Windows
+DLLs are needed).
 
 - Translation works **only for already-downloaded chapters** (CBZ files in the active downloads
-  folder; default `%LOCALAPPDATA%\mihon-rs\downloads`, changeable in **Settings → Downloads**).
+  folder; Windows default `%LOCALAPPDATA%\mihon-rs\downloads`, Linux default
+  `~/.local/share/mihon-rs/downloads`; changeable in **Settings → Downloads**).
   Online pages, non-downloaded chapters and local-library folders are not translated.
 - Open a downloaded chapter, then press **Translate** in the reader header (Classic and Desktop
   layouts; paged and Webtoon modes are supported). Or, in a downloaded chapter row of the manga
@@ -26,20 +29,22 @@ The Windows ZIP bundles the translation models (`models/`) and GPU runtime DLLs 
   button in the reader) to cancel; translated pages already completed are kept. Use the trash icon
   (with confirmation) to delete all saved translations for that chapter. Deleting downloaded
   chapters and **Forget series** also remove their saved translations.
-- Translated pages are stored under `%LOCALAPPDATA%\mihon-rs\translations\v1\` (scoped per
-  downloads folder, so equally named chapters in different folders do not collide) and are loaded
-  automatically when you reopen the chapter or restart the app. Moving the downloads folder carries
-  saved translations along.
+- Translated pages are stored under `<data folder>/translations/v1/`
+  (`%LOCALAPPDATA%\mihon-rs\translations\v1\` on Windows,
+  `~/.local/share/mihon-rs/translations/v1/` on Linux; scoped per downloads folder, so equally named
+  chapters in different folders do not collide) and are loaded automatically when you reopen the
+  chapter or restart the app. Moving the downloads folder carries saved translations along.
 - Choose source/target languages in **Settings → Translation** (Classic) or **Settings → Languages
   → Translation** (Desktop; default Japanese → Turkish). The text translation uses Google Translate,
   so an internet connection is required; detection/OCR/inpainting run locally with ONNX Runtime
-  (DirectML GPU with CPU fallback). The first translation loads the models (a few seconds). Linux
-  builds do not include translation.
+  (Windows: DirectML GPU with CPU fallback; Linux: CPU). The first translation loads the models
+  (a few seconds).
 
 ## Linux x64
 
-Requirements: a desktop Linux x64 distribution with OpenGL/X11 or Wayland (Ubuntu 20.04+ / Debian 11+
-or similar). No Java or Rust is required; the release bundles the JRE and Java bridge.
+Requirements: a desktop Linux x64 distribution with OpenGL/X11 or Wayland (Ubuntu 22.04+ / Debian 12+
+or similar, glibc 2.35+ and libstdc++6; needed for the CPU ONNX Runtime translation engine). No Java
+or Rust is required; the release bundles the JRE and Java bridge.
 
 1. Download `mihon-rs-linux-x64-<version>.tar.gz` from GitHub Releases.
 2. Extract and run:
@@ -49,7 +54,8 @@ or similar). No Java or Rust is required; the release bundles the JRE and Java b
    chmod +x run.sh mihon-rs bridge/jre/bin/java
    ./run.sh
    ```
-   If your archive manager preserves permissions, `chmod` is not needed.
+   Keep the bundled `models/` folder next to `mihon-rs` for in-app translation. If your archive
+   manager preserves permissions, `chmod` is not needed.
 3. On Ubuntu/Debian, if OpenGL/X11 libraries are missing:
    ```bash
    sudo apt-get install -y libgl1 libegl1 libxkbcommon0 libxkbcommon-x11-0 libx11-6 libxcursor1 libxi6 libxrandr2
@@ -62,8 +68,9 @@ or similar). No Java or Rust is required; the release bundles the JRE and Java b
 
 User data on Linux is stored in `~/.local/share/mihon-rs` or `$XDG_DATA_HOME/mihon-rs`
 (`%LOCALAPPDATA%\mihon-rs` on Windows). Downloaded chapters live in the active downloads folder
-(default `%LOCALAPPDATA%\mihon-rs\downloads`, configurable in **Settings → Downloads**); the
-Windows translation cache is under `%LOCALAPPDATA%\mihon-rs\translations\v1\`.
+(Windows default `%LOCALAPPDATA%\mihon-rs\downloads`, Linux default
+`~/.local/share/mihon-rs/downloads`; configurable in **Settings → Downloads**). The translation
+cache is under `<data folder>/translations/v1/` on both platforms.
 
 ## Adding extensions (all platforms)
 

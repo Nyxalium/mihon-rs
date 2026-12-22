@@ -1,4 +1,4 @@
-//! Windows-only, in-process translation service for downloaded chapters.
+//! In-process translation service for downloaded chapters (Windows and Linux).
 //!
 //! Wraps the embedded `comic-translate-core` crate (RT-DETR-v2 detection, PP-OCR
 //! recognition, Google/OpenAI/DeepL-bridge translation, AOT-GAN inpainting and
@@ -46,11 +46,19 @@ fn cache_root() -> Option<PathBuf> {
 }
 
 fn normalized_root(root: &Path) -> String {
-    let mut text = root.to_string_lossy().replace('/', "\\");
-    while text.len() > 3 && text.ends_with('\\') {
-        text.pop();
+    if cfg!(windows) {
+        let mut text = root.to_string_lossy().replace('/', "\\");
+        while text.len() > 3 && text.ends_with('\\') {
+            text.pop();
+        }
+        text.to_lowercase()
+    } else {
+        let mut text = root.to_string_lossy().into_owned();
+        while text.len() > 1 && text.ends_with('/') {
+            text.pop();
+        }
+        text
     }
-    text.to_lowercase()
 }
 
 /// Stable short identifier for a downloads root so equally named chapters in
@@ -696,16 +704,23 @@ mod tests {
             "mihon-translation-roots-{}",
             std::process::id()
         ));
-        let a = Path::new(r"D:\Books\Shelf").join("Manga").join("Ch 1.cbz");
-        let b = Path::new(r"E:\Books\Shelf").join("Manga").join("Ch 1.cbz");
+        let root_a = Path::new("books-a").join("Shelf");
+        let root_b = Path::new("books-b").join("Shelf");
+        let a = root_a.join("Manga").join("Ch 1.cbz");
+        let b = root_b.join("Manga").join("Ch 1.cbz");
         let dir_a = chapter_cache_dir_in(&base, &a, "ja", "tr").unwrap();
         let dir_b = chapter_cache_dir_in(&base, &b, "ja", "tr").unwrap();
         assert_ne!(dir_a, dir_b);
         assert!(dir_a.starts_with(&base));
         assert_eq!(dir_a.file_name().unwrap(), "Ch 1");
         assert_eq!(dir_a.parent().unwrap().file_name().unwrap(), "Manga");
-        let c = Path::new(r"d:\books\shelf").join("Manga").join("Ch 1.cbz");
-        assert_eq!(chapter_cache_dir_in(&base, &c, "ja", "tr").unwrap(), dir_a);
+        let same = root_a.join("Manga").join("Ch 1.cbz");
+        assert_eq!(chapter_cache_dir_in(&base, &same, "ja", "tr").unwrap(), dir_a);
+        #[cfg(windows)]
+        {
+            let c = Path::new("BOOKS-A").join("shelf").join("Manga").join("Ch 1.cbz");
+            assert_eq!(chapter_cache_dir_in(&base, &c, "ja", "tr").unwrap(), dir_a);
+        }
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -715,10 +730,10 @@ mod tests {
             "mihon-translation-cache-{}",
             std::process::id()
         ));
-        let old_root = Path::new(r"D:\Manga");
-        let new_root = Path::new(r"E:\Library");
+        let old_root = Path::new("manga-root");
+        let new_root = Path::new("library-root");
         let chapter = old_root.join("Title").join("Ch 1.cbz");
-        let other = Path::new(r"F:\Other").join("Title").join("Ch 1.cbz");
+        let other = Path::new("other-root").join("Title").join("Ch 1.cbz");
         let dir_a = chapter_cache_dir_in(&base, &chapter, "ja", "tr").unwrap();
         let dir_b = chapter_cache_dir_in(&base, &other, "ja", "tr").unwrap();
         let dir_series =

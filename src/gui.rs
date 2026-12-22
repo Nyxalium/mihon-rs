@@ -854,7 +854,7 @@ struct CurrentPage {
     size: [usize; 2],
 }
 
-#[cfg(windows)]
+#[cfg(translation)]
 #[derive(Clone)]
 struct TranslatedPageUi {
     texture: egui::TextureHandle,
@@ -862,13 +862,13 @@ struct TranslatedPageUi {
 }
 
 /// Maximum number of translated page textures kept in memory.
-#[cfg(windows)]
+#[cfg(translation)]
 const TRANSLATION_CACHE_LIMIT: usize = 8;
 /// Upcoming paged-reader pages translated ahead while the current page is ready.
-#[cfg(windows)]
+#[cfg(translation)]
 const PAGED_TRANSLATION_PREFETCH: usize = 2;
 /// Concurrent chapter-list batch translation jobs (matches the worker pool).
-#[cfg(windows)]
+#[cfg(translation)]
 const TRANSLATION_BATCH_MAX_IN_FLIGHT: usize = 2;
 
 /// Bounded progress snapshot passed to chapter rows.
@@ -894,8 +894,8 @@ impl ChapterTranslationInfo {
     }
 }
 
-/// Per-chapter translation progress and batch queue state (Windows only).
-#[cfg(windows)]
+/// Per-chapter translation progress and batch queue state.
+#[cfg(translation)]
 struct ChapterTranslationUi {
     pages: Vec<String>,
     translated: HashSet<String>,
@@ -1059,15 +1059,15 @@ const WEBTOON_JUMP_LOAD_BATCH: usize = 8;
 /// Webtoon page translation is prefetched only this far around the viewport, so a
 /// handful of translated pages stays in cache while scrolling. `AHEAD` covers a
 /// tall webtoon page so the next page can translate while the current one is read.
-#[cfg(windows)]
+#[cfg(translation)]
 const WEBTOON_TRANSLATE_AHEAD: f32 = 3600.0;
-#[cfg(windows)]
+#[cfg(translation)]
 const WEBTOON_TRANSLATE_BEHIND: f32 = 600.0;
 /// Nearest webtoon pages considered for translation at once (must fit the cache).
-#[cfg(windows)]
+#[cfg(translation)]
 const WEBTOON_TRANSLATE_NEAR_PAGES: usize = 6;
 /// Maximum number of queued webtoon translation jobs.
-#[cfg(windows)]
+#[cfg(translation)]
 const WEBTOON_TRANSLATE_MAX_PENDING: usize = 2;
 
 /// Result of an online chapter-list fetch: optional updated manga metadata (author,
@@ -1296,43 +1296,43 @@ struct ReaderApp {
     settings: AppSettings,
     key_capture: Option<(BindAction, usize)>,
     captcha: crate::captcha::CaptchaUi,
-    /// Lazy translation worker for downloaded chapters (Windows only).
-    #[cfg(windows)]
+    /// Lazy translation worker for downloaded chapters.
+    #[cfg(translation)]
     translation: crate::translation::TranslationService,
-    #[cfg(windows)]
+    #[cfg(translation)]
     translation_enabled: bool,
-    #[cfg(windows)]
+    #[cfg(translation)]
     translation_next_id: u64,
-    #[cfg(windows)]
+    #[cfg(translation)]
     translation_pending: HashMap<u64, crate::translation::TranslationKey>,
-    #[cfg(windows)]
+    #[cfg(translation)]
     translation_pending_keys: HashSet<crate::translation::TranslationKey>,
     /// Job ids that belong to chapter-list batch translation.
-    #[cfg(windows)]
+    #[cfg(translation)]
     batch_pending: HashSet<u64>,
     /// Cancellation flags for in-flight translation jobs.
-    #[cfg(windows)]
+    #[cfg(translation)]
     translation_cancel: HashMap<u64, Arc<AtomicBool>>,
     /// Pending "delete saved translations" confirmation: (chapter CBZ path, title).
-    #[cfg(windows)]
+    #[cfg(translation)]
     translation_delete_confirm: Option<(PathBuf, String)>,
     /// True after the first batch page finished, so the second worker pipeline
     /// is only initialized after initial page latency has been preserved.
-    #[cfg(windows)]
+    #[cfg(translation)]
     translation_batch_warm: bool,
-    #[cfg(windows)]
+    #[cfg(translation)]
     translation_cache: HashMap<crate::translation::TranslationKey, TranslatedPageUi>,
-    #[cfg(windows)]
+    #[cfg(translation)]
     translation_order: VecDeque<crate::translation::TranslationKey>,
-    #[cfg(windows)]
+    #[cfg(translation)]
     translation_errors: HashMap<crate::translation::TranslationKey, String>,
-    #[cfg(windows)]
+    #[cfg(translation)]
     translation_shown: Option<crate::translation::TranslationKey>,
     /// Webtoon pages near the viewport whose translations should stay cached.
-    #[cfg(windows)]
+    #[cfg(translation)]
     webtoon_translation_pages: Vec<usize>,
     /// Per-chapter progress (keyed by chapter CBZ path + source/target language).
-    #[cfg(windows)]
+    #[cfg(translation)]
     translation_chapters: HashMap<(PathBuf, String, String), ChapterTranslationUi>,
     /// Pending page jump in Webtoon mode (0-based page index).
     webtoon_scroll_to: Option<usize>,
@@ -1511,35 +1511,35 @@ impl ReaderApp {
             settings: settings_loaded,
             key_capture: None,
             captcha: crate::captcha::start(cc.egui_ctx.clone()),
-            #[cfg(windows)]
+            #[cfg(translation)]
             translation: crate::translation::TranslationService::new(cc.egui_ctx.clone()),
-            #[cfg(windows)]
+            #[cfg(translation)]
             translation_enabled: false,
-            #[cfg(windows)]
+            #[cfg(translation)]
             translation_next_id: 1,
-            #[cfg(windows)]
+            #[cfg(translation)]
             translation_pending: HashMap::new(),
-            #[cfg(windows)]
+            #[cfg(translation)]
             translation_pending_keys: HashSet::new(),
-            #[cfg(windows)]
+            #[cfg(translation)]
             batch_pending: HashSet::new(),
-            #[cfg(windows)]
+            #[cfg(translation)]
             translation_cancel: HashMap::new(),
-            #[cfg(windows)]
+            #[cfg(translation)]
             translation_delete_confirm: None,
-            #[cfg(windows)]
+            #[cfg(translation)]
             translation_batch_warm: false,
-            #[cfg(windows)]
+            #[cfg(translation)]
             translation_cache: HashMap::new(),
-            #[cfg(windows)]
+            #[cfg(translation)]
             translation_order: VecDeque::new(),
-            #[cfg(windows)]
+            #[cfg(translation)]
             translation_errors: HashMap::new(),
-            #[cfg(windows)]
+            #[cfg(translation)]
             translation_shown: None,
-            #[cfg(windows)]
+            #[cfg(translation)]
             webtoon_translation_pages: Vec::new(),
-            #[cfg(windows)]
+            #[cfg(translation)]
             translation_chapters: HashMap::new(),
             webtoon_scroll_to: None,
         };
@@ -1558,7 +1558,7 @@ impl ReaderApp {
                 _ => {}
             }
         }
-        #[cfg(windows)]
+        #[cfg(translation)]
         if let Ok(spec) = std::env::var("MIHON_RS_TEST_DETAIL_DOWNLOADED") {
             let (manga, chapter) = if let Some((m, c)) = spec.split_once('|') {
                 (m.to_string(), c.to_string())
@@ -1599,7 +1599,7 @@ impl ReaderApp {
                 }
             }
         }
-        #[cfg(windows)]
+        #[cfg(translation)]
         if let Ok(spec) = std::env::var("MIHON_RS_TEST_OPEN_DOWNLOADED") {
             let (manga, chapter) = if let Some((m, c)) = spec.split_once('|') {
                 (m.to_string(), c.to_string())
@@ -1648,7 +1648,7 @@ impl ReaderApp {
         app
     }
 
-    #[cfg(windows)]
+    #[cfg(translation)]
     fn reader_page_index(&self) -> usize {
         if self.reading_mode == ReadingMode::Webtoon {
             self.webtoon_focus
@@ -1657,7 +1657,7 @@ impl ReaderApp {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(translation)]
     fn downloaded_page_at_current(&self) -> Option<(PathBuf, String)> {
         let chapter = self.chapter()?;
         if !chapter.path.starts_with(&self.download_root) {
@@ -1669,7 +1669,7 @@ impl ReaderApp {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(translation)]
     fn translation_key_for_page(&self, chapter_path: &Path, page_name: &str) -> crate::translation::TranslationKey {
         crate::translation::TranslationKey {
             chapter_path: chapter_path.to_path_buf(),
@@ -1679,7 +1679,7 @@ impl ReaderApp {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(translation)]
     fn translation_key_for_chapter_page(
         &self,
         chapter_idx: usize,
@@ -1695,13 +1695,13 @@ impl ReaderApp {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(translation)]
     fn current_translation_key(&self) -> Option<crate::translation::TranslationKey> {
         let (path, page) = self.downloaded_page_at_current()?;
         Some(self.translation_key_for_page(&path, &page))
     }
 
-    #[cfg(windows)]
+    #[cfg(translation)]
     fn request_webtoon_page_translation(&mut self, ctx: &egui::Context, page: usize) {
         if !self.translation_enabled || self.reading_mode != ReadingMode::Webtoon {
             return;
@@ -1721,7 +1721,7 @@ impl ReaderApp {
         self.request_translation(ctx, key);
     }
 
-    #[cfg(windows)]
+    #[cfg(translation)]
     fn evict_translation_cache(&mut self) {
         while self.translation_cache.len() > TRANSLATION_CACHE_LIMIT {
             let victim = if self.reading_mode == ReadingMode::Webtoon {
@@ -1772,12 +1772,12 @@ impl ReaderApp {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(translation)]
     fn page_ui_key(&self) -> Option<(usize, usize, usize)> {
         Some((self.selected_manga?, self.selected_chapter?, self.page))
     }
 
-    #[cfg(windows)]
+    #[cfg(translation)]
     fn submit_translation_job(
         &mut self,
         ctx: &egui::Context,
@@ -1800,7 +1800,7 @@ impl ReaderApp {
         Some(id)
     }
 
-    #[cfg(windows)]
+    #[cfg(translation)]
     fn request_translation(&mut self, ctx: &egui::Context, key: crate::translation::TranslationKey) {
         if self.translation_pending_keys.contains(&key) || self.translation_cache.contains_key(&key) {
             return;
@@ -1814,7 +1814,7 @@ impl ReaderApp {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(translation)]
     fn poll_translations(&mut self, ctx: &egui::Context) {
         while let Some(response) = self.translation.try_recv() {
             self.translation_cancel.remove(&response.id);
@@ -1888,7 +1888,7 @@ impl ReaderApp {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(translation)]
     fn disable_reader_translation(&mut self, ctx: &egui::Context) {
         self.translation_enabled = false;
         let was_shown = self.translation_shown.take().is_some();
@@ -1903,7 +1903,7 @@ impl ReaderApp {
         ctx.request_repaint();
     }
 
-    #[cfg(windows)]
+    #[cfg(translation)]
     fn toggle_translation(&mut self, ctx: &egui::Context) {
         if self.translation_enabled {
             self.disable_reader_translation(ctx);
@@ -1942,7 +1942,7 @@ impl ReaderApp {
         ctx.request_repaint();
     }
 
-    #[cfg(windows)]
+    #[cfg(translation)]
     fn cancel_translation_job(&mut self, id: u64) {
         if let Some(cancel) = self.translation_cancel.remove(&id) {
             cancel.store(true, Ordering::Relaxed);
@@ -1953,7 +1953,7 @@ impl ReaderApp {
         self.batch_pending.remove(&id);
     }
 
-    #[cfg(windows)]
+    #[cfg(translation)]
     fn cancel_chapter_jobs(&mut self, chapter_path: &Path) {
         let ids: Vec<u64> = self
             .translation_pending
@@ -1971,14 +1971,14 @@ impl ReaderApp {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(translation)]
     fn current_chapter_path(&self) -> Option<PathBuf> {
         let chapter = self.chapter()?;
         (chapter.path.starts_with(&self.download_root) && chapter.path.is_file())
             .then(|| chapter.path.clone())
     }
 
-    #[cfg(windows)]
+    #[cfg(translation)]
     fn cancel_reader_translation(&mut self, ctx: &egui::Context) {
         let Some(path) = self.current_chapter_path() else {
             return;
@@ -1990,7 +1990,7 @@ impl ReaderApp {
         ctx.request_repaint();
     }
 
-    #[cfg(windows)]
+    #[cfg(translation)]
     fn request_translation_delete(&mut self, chapter_path: PathBuf) {
         let manga = self
             .selected_manga
@@ -2013,14 +2013,14 @@ impl ReaderApp {
         self.translation_delete_confirm = Some((chapter_path, title));
     }
 
-    #[cfg(windows)]
+    #[cfg(translation)]
     fn translation_busy(&self) -> bool {
         !self.translation_pending.is_empty()
             || !self.batch_pending.is_empty()
             || self.translation_chapters.values().any(|state| state.active)
     }
 
-    #[cfg(windows)]
+    #[cfg(translation)]
     fn cancel_stale_translation_jobs(&mut self) {
         let source = self.settings.translation_source.clone();
         let target = self.settings.translation_target.clone();
@@ -2040,7 +2040,7 @@ impl ReaderApp {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(translation)]
     fn clear_chapter_translation_state(&mut self, chapter_path: &Path) {
         self.translation_chapters
             .retain(|(path, _, _), _| path != chapter_path);
@@ -2053,7 +2053,7 @@ impl ReaderApp {
     }
 
     /// Drops in-memory progress and disk cache for a chapter whose downloads are removed.
-    #[cfg(windows)]
+    #[cfg(translation)]
     fn forget_chapter_translations(&mut self, chapter_path: &Path) {
         self.cancel_chapter_jobs(chapter_path);
         let _ = crate::translation::remove_chapter_cache(chapter_path);
@@ -2067,7 +2067,7 @@ impl ReaderApp {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(translation)]
     fn delete_chapter_translations(&mut self, ctx: &egui::Context, chapter_path: &Path) {
         let reader_showing_chapter = self
             .chapter()
@@ -2087,7 +2087,7 @@ impl ReaderApp {
         ctx.request_repaint();
     }
 
-    #[cfg(windows)]
+    #[cfg(translation)]
     fn reset_translation_for_root_change(&mut self, ctx: &egui::Context) {
         if self.reader_open && self.translation_enabled {
             self.disable_reader_translation(ctx);
@@ -2112,7 +2112,7 @@ impl ReaderApp {
         ctx.request_repaint();
     }
 
-    #[cfg(windows)]
+    #[cfg(translation)]
     fn chapter_translation_key_for_path(&self, chapter_path: &Path) -> (PathBuf, String, String) {
         (
             chapter_path.to_path_buf(),
@@ -2123,7 +2123,7 @@ impl ReaderApp {
 
     /// CBZ path of a downloaded chapter, whether it comes from an online source
     /// (the `downloaded` map) or from the offline "İndirilenler" listing.
-    #[cfg(windows)]
+    #[cfg(translation)]
     fn chapter_archive_path(&self, manga: &MangaUi, chapter: &ChapterUi) -> Option<PathBuf> {
         if chapter.path.starts_with(&self.download_root) && chapter.path.is_file() {
             return Some(chapter.path.clone());
@@ -2134,14 +2134,14 @@ impl ReaderApp {
             .cloned()
     }
 
-    #[cfg(windows)]
+    #[cfg(translation)]
     fn chapter_archive_path_by_index(&self, manga_idx: usize, chapter_idx: usize) -> Option<PathBuf> {
         let manga = self.mangas.get(manga_idx)?;
         let chapter = manga.chapters.as_ref()?.get(chapter_idx)?;
         self.chapter_archive_path(manga, chapter)
     }
 
-    #[cfg(windows)]
+    #[cfg(translation)]
     fn ensure_chapter_translation_status(&mut self, chapter_path: &Path) {
         let key = self.chapter_translation_key_for_path(chapter_path);
         if self.translation_chapters.contains_key(&key) {
@@ -2180,7 +2180,7 @@ impl ReaderApp {
         );
     }
 
-    #[cfg(windows)]
+    #[cfg(translation)]
     fn ensure_manga_chapter_translations(&mut self, manga_idx: usize) {
         let paths: Vec<PathBuf> = {
             let Some(manga) = self.mangas.get(manga_idx) else {
@@ -2212,7 +2212,7 @@ impl ReaderApp {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(translation)]
     fn chapter_translation_info(&self, state: &ChapterTranslationUi) -> Option<ChapterTranslationInfo> {
         if state.pages.is_empty() {
             return None;
@@ -2225,7 +2225,7 @@ impl ReaderApp {
         })
     }
 
-    #[cfg(windows)]
+    #[cfg(translation)]
     fn chapter_translation_info_for(
         &self,
         manga: &MangaUi,
@@ -2237,7 +2237,7 @@ impl ReaderApp {
         self.chapter_translation_info(state)
     }
 
-    #[cfg(windows)]
+    #[cfg(translation)]
     fn current_chapter_translation_info(&self) -> Option<ChapterTranslationInfo> {
         let chapter = self.chapter()?;
         if !chapter.path.starts_with(&self.download_root) {
@@ -2248,7 +2248,7 @@ impl ReaderApp {
         self.chapter_translation_info(state)
     }
 
-    #[cfg(windows)]
+    #[cfg(translation)]
     fn reader_translation_ui_state(&self) -> ReaderTranslationUiState {
         let available = self.current_translation_key().is_some();
         let info = self.current_chapter_translation_info();
@@ -2271,7 +2271,7 @@ impl ReaderApp {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(translation)]
     fn apply_reader_translation_clicks(
         &mut self,
         ctx: &egui::Context,
@@ -2290,7 +2290,7 @@ impl ReaderApp {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(translation)]
     fn note_translation_success(&mut self, key: &crate::translation::TranslationKey) {
         let state_key = (
             key.chapter_path.clone(),
@@ -2306,7 +2306,7 @@ impl ReaderApp {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(translation)]
     fn note_translation_failure(
         &mut self,
         key: &crate::translation::TranslationKey,
@@ -2331,7 +2331,7 @@ impl ReaderApp {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(translation)]
     fn toggle_chapter_batch_translation(
         &mut self,
         ctx: &egui::Context,
@@ -2371,7 +2371,7 @@ impl ReaderApp {
 
     /// Keeps up to two batch pages in the shared two-worker translation pool.
     /// Interactive reader translations take priority whenever the reader is in translated mode.
-    #[cfg(windows)]
+    #[cfg(translation)]
     fn schedule_batch_translation(&mut self, ctx: &egui::Context) {
         if self.reader_open && self.translation_enabled {
             return;
@@ -2456,7 +2456,7 @@ impl ReaderApp {
 
     /// Translates the next couple of paged-reader pages ahead of time once the
     /// visible page is ready, so turning pages does not wait for the worker.
-    #[cfg(windows)]
+    #[cfg(translation)]
     fn prefetch_paged_translations(&mut self, ctx: &egui::Context) {
         if !self.reader_open
             || !self.translation_enabled
@@ -4414,22 +4414,22 @@ impl ReaderApp {
             .clone()
             .filter(|_| !chapter.pages_loaded && error.is_none());
         let online_memo = chapter.online_memo.clone();
-        #[cfg(windows)]
+        #[cfg(translation)]
         let chapter_downloadable =
             chapter.path.starts_with(&self.download_root) && !chapter.pages.is_empty();
-        #[cfg(windows)]
+        #[cfg(translation)]
         let chapter_translation_path = if chapter_downloadable {
             Some(chapter.path.clone())
         } else {
             None
         };
-        #[cfg(windows)]
+        #[cfg(translation)]
         let mut enable_translation = self.translation_enabled;
-        #[cfg(windows)]
+        #[cfg(translation)]
         if !chapter_downloadable {
             enable_translation = false;
         }
-        #[cfg(windows)]
+        #[cfg(translation)]
         {
             self.translation_shown = None;
             self.webtoon_translation_pages.clear();
@@ -4534,7 +4534,7 @@ impl ReaderApp {
             (chapter.path.clone(), page_ref)
         };
         let key = (manga_idx, chapter_idx, self.page);
-        #[cfg(windows)]
+        #[cfg(translation)]
         let translation_key = if self.translation_enabled {
             match &page_ref {
                 PageRef::Local(page_name) if chapter_path.starts_with(&self.download_root) => {
@@ -4545,7 +4545,7 @@ impl ReaderApp {
         } else {
             None
         };
-        #[cfg(windows)]
+        #[cfg(translation)]
         if let Some(tkey) = &translation_key {
             if let Some(cached) = self.translation_cache.get(tkey).cloned() {
                 self.current_key = Some(key);
@@ -4565,13 +4565,13 @@ impl ReaderApp {
         self.current_key = Some(key);
         self.current = None;
         self.page_error = None;
-        #[cfg(windows)]
+        #[cfg(translation)]
         {
             self.translation_shown = None;
         }
         match page_ref {
             PageRef::Local(page_name) => {
-                #[cfg(windows)]
+                #[cfg(translation)]
                 if let Some(tkey) = translation_key {
                     self.request_translation(ctx, tkey);
                 }
@@ -4761,7 +4761,7 @@ impl ReaderApp {
             ReadingMode::Webtoon => settings::ReaderModeSetting::Webtoon,
         };
         self.settings.save();
-        #[cfg(windows)]
+        #[cfg(translation)]
         {
             // Translation stays enabled across reading modes; only the paged page state
             // and the Webtoon keep-window are reset.
@@ -4822,7 +4822,7 @@ impl ReaderApp {
         if self.current_key != Some(key) {
             return;
         }
-        #[cfg(windows)]
+        #[cfg(translation)]
         if self.translation_enabled {
             if let Some(tkey) = self.current_translation_key() {
                 if self.translation_cache.contains_key(&tkey) {
@@ -5435,7 +5435,7 @@ impl ReaderApp {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(translation)]
     fn translation_delete_dialog(&mut self, ctx: &egui::Context, pal: &Palette) {
         let Some((path, title)) = self.translation_delete_confirm.clone() else {
             return;
@@ -5899,7 +5899,7 @@ impl ReaderApp {
 
     fn delete_download(&mut self, key: &(String, String)) {
         if let Some(path) = self.downloaded.remove(key) {
-            #[cfg(windows)]
+            #[cfg(translation)]
             self.forget_chapter_translations(&path);
             let _ = downloads::remove_download(&path);
         }
@@ -7247,7 +7247,7 @@ impl ReaderApp {
             None
         };
         let last_progress = self.progress.last_for(&name);
-        #[cfg(windows)]
+        #[cfg(translation)]
         self.ensure_manga_chapter_translations(manga_idx);
         let manga = &self.mangas[manga_idx];
         let chapters = manga.chapters.as_deref().unwrap_or_default();
@@ -7514,9 +7514,9 @@ impl ReaderApp {
                     for (idx, chapter) in chapters.iter().enumerate().rev() {
                         let progress = self.progress.get(&name, &chapter.name);
                         let download = self.chapter_download_state(manga, chapter);
-                        #[cfg(windows)]
+                        #[cfg(translation)]
                         let translation_info = self.chapter_translation_info_for(manga, chapter);
-                        #[cfg(not(windows))]
+                        #[cfg(not(translation))]
                         let translation_info = None;
                         let (open_clicked, row_action) = chapter_row(
                             ui,
@@ -7575,11 +7575,11 @@ impl ReaderApp {
         let desktop::DetailActions { open: open_request, download: download_request, delete: delete_chapter_request,
             add: add_library, remove: remove_library, delete_all: delete_all_downloads,
             translate: translate_request, delete_translation: delete_translation_request } = actions;
-        #[cfg(windows)]
+        #[cfg(translation)]
         if let Some(chapter_idx) = translate_request {
             self.toggle_chapter_batch_translation(ctx, manga_idx, chapter_idx);
         }
-        #[cfg(windows)]
+        #[cfg(translation)]
         if let Some(chapter_idx) = delete_translation_request {
             if let Some(path) = self.chapter_archive_path_by_index(manga_idx, chapter_idx) {
                 let chapter_title = self
@@ -7592,7 +7592,7 @@ impl ReaderApp {
                 self.translation_delete_confirm = Some((path, format!("{name} — {chapter_title}")));
             }
         }
-        #[cfg(not(windows))]
+        #[cfg(not(translation))]
         let _ = (translate_request, delete_translation_request);
         if let Some(chapter_idx) = download_request {
             self.enqueue_chapter_download(manga_idx, chapter_idx);
@@ -10406,9 +10406,9 @@ impl ReaderApp {
         let mut cover_corners = self.settings.cover_corners;
         let mut ui_scale_percent = self.settings.ui_scale_percent;
         let mut reset_appearance = false;
-        #[cfg(windows)]
+        #[cfg(translation)]
         let mut translation_source = self.settings.translation_source.clone();
-        #[cfg(windows)]
+        #[cfg(translation)]
         let mut translation_target = self.settings.translation_target.clone();
         let local_paths_snapshot = self.local_paths.clone();
         let mut open_picker: Option<LocalPickerMode> = None;
@@ -10573,15 +10573,15 @@ impl ReaderApp {
                         reset_appearance = true;
                     }
                 });
-                #[cfg(windows)]
+                #[cfg(translation)]
                 {
                     ui.add_space(10.0);
                     let translation_label = crate::trf!("Çeviri", "Translation");
                     settings_section_label(ui, &pal, &translation_label);
                     settings_card(ui, &pal, |ui| {
                         let description = crate::trf!(
-                            "Sayfa çevirisi yalnızca indirilmiş bölümlerde kullanılabilir (Windows). Kaynak ve hedef dili seçin; okuyucudaki Çevir düğmesiyle sayfayı çevirin.",
-                            "Page translation is available only for downloaded chapters (Windows). Pick source and target languages, then translate pages with the Translate button in the reader."
+                            "Sayfa çevirisi yalnızca indirilmiş bölümlerde kullanılabilir. Kaynak ve hedef dili seçin; okuyucudaki Çevir düğmesiyle sayfayı çevirin.",
+                            "Page translation is available only for downloaded chapters. Pick source and target languages, then translate pages with the Translate button in the reader."
                         );
                         ui.add(
                             egui::Label::new(
@@ -10932,7 +10932,7 @@ impl ReaderApp {
                 });
                 ui.add_space(18.0);
             });
-        #[cfg(windows)]
+        #[cfg(translation)]
         {
             let mut translation_changed = false;
             if self.settings.translation_source != translation_source
@@ -11122,9 +11122,9 @@ impl ReaderApp {
         let current_page = self.reader_current_page_index().min(total.saturating_sub(1));
         let mut close = false;
         let mut open_page_picker = false;
-        #[cfg(windows)]
+        #[cfg(translation)]
         let translation_state = self.reader_translation_ui_state();
-        #[cfg(windows)]
+        #[cfg(translation)]
         let mut translation_clicks = ReaderTranslationUiClicks::default();
         ui.allocate_ui_with_layout(
             egui::vec2(ui.available_width(), 54.0),
@@ -11181,7 +11181,7 @@ impl ReaderApp {
                     );
                     ui.add_space(2.0);
                 }
-                #[cfg(windows)]
+                #[cfg(translation)]
                 {
                     let clicks = reader_translation_controls_ui(ui, &pal, translation_state);
                     if clicks.toggle {
@@ -11245,7 +11245,7 @@ impl ReaderApp {
                 self.page_picker_page = current_page;
                 self.page_picker_input = (current_page + 1).to_string();
             }
-            #[cfg(windows)]
+            #[cfg(translation)]
             self.apply_reader_translation_clicks(ctx, translation_clicks);
         }
     }
@@ -11407,9 +11407,9 @@ impl ReaderApp {
                 ctx.request_repaint();
             }
             let mut request_pages: Vec<usize> = Vec::new();
-            #[cfg(windows)]
+            #[cfg(translation)]
             let mut translation_candidates: Vec<(f32, usize)> = Vec::new();
-            #[cfg(windows)]
+            #[cfg(translation)]
             let translation_keys: Vec<Option<crate::translation::TranslationKey>> =
                 if self.translation_enabled {
                     self.chapter()
@@ -11430,7 +11430,7 @@ impl ReaderApp {
                 } else {
                     Vec::new()
                 };
-            #[cfg(windows)]
+            #[cfg(translation)]
             let translations = &self.translation_cache;
             let textures = &self.webtoon_textures;
             let sizes = &self.webtoon_sizes;
@@ -11489,7 +11489,7 @@ impl ReaderApp {
                             let target_rect = row_rect.translate(egui::vec2(0.0, 6.0));
                             ui.scroll_to_rect(target_rect, Some(egui::Align::TOP));
                         }
-                        #[cfg(windows)]
+                        #[cfg(translation)]
                         if !translation_keys.is_empty() {
                             let ahead = (row_top - viewport.max.y).max(0.0);
                             let behind = (viewport.min.y - row_bottom).max(0.0);
@@ -11509,13 +11509,13 @@ impl ReaderApp {
                                 row_rect.bottom() + 0.6,
                             ),
                         );
-                        #[cfg(windows)]
+                        #[cfg(translation)]
                         let translated_texture: Option<egui::TextureId> = translation_keys
                             .get(known)
                             .and_then(|key| key.as_ref())
                             .and_then(|key| translations.get(key))
                             .map(|page| page.texture.id());
-                        #[cfg(not(windows))]
+                        #[cfg(not(translation))]
                         let translated_texture: Option<egui::TextureId> = None;
                         if let Some(texture_id) = translated_texture
                             .or_else(|| textures.get(&known).map(|(texture, _)| texture.id()))
@@ -11574,7 +11574,7 @@ impl ReaderApp {
                         let prect_bottom = prect_top + 360.0;
                         let prect_visible =
                             prect_bottom >= viewport.min.y && prect_top <= viewport.max.y;
-                        #[cfg(windows)]
+                        #[cfg(translation)]
                         if !translation_keys.is_empty() {
                             // The next page can be translated before its original image (and
                             // therefore its height) is fetched; useful for tall webtoon pages.
@@ -11665,7 +11665,7 @@ impl ReaderApp {
                     }
                 }
             }
-            #[cfg(windows)]
+            #[cfg(translation)]
             {
                 translation_candidates.sort_by(|a, b| {
                     a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1))
@@ -11796,7 +11796,7 @@ impl ReaderApp {
                 );
             });
         }
-        #[cfg(windows)]
+        #[cfg(translation)]
         {
             let pal = Palette::mihon_dark();
             if self.translation_enabled {
@@ -11861,7 +11861,7 @@ fn reader_status_overlay(
     );
 }
 
-#[cfg(windows)]
+#[cfg(translation)]
 #[derive(Clone, Copy)]
 struct ReaderTranslationUiState {
     available: bool,
@@ -11871,7 +11871,7 @@ struct ReaderTranslationUiState {
     can_delete: bool,
 }
 
-#[cfg(windows)]
+#[cfg(translation)]
 #[derive(Clone, Copy, Default)]
 struct ReaderTranslationUiClicks {
     toggle: bool,
@@ -11880,7 +11880,7 @@ struct ReaderTranslationUiClicks {
 }
 
 /// Translation controls shared by the Classic and Desktop reader top bars.
-#[cfg(windows)]
+#[cfg(translation)]
 fn reader_translation_controls_ui(
     ui: &mut egui::Ui,
     pal: &Palette,
@@ -11922,7 +11922,7 @@ fn reader_translation_controls_ui(
 }
 
 /// Translated / remaining page counts with a small circular progress ring for the reader top bar.
-#[cfg(windows)]
+#[cfg(translation)]
 fn translation_progress_chip(ui: &mut egui::Ui, pal: &Palette, info: ChapterTranslationInfo) {
     let remaining = info.remaining();
     let percent = format!("{}%", info.percent());
@@ -13748,7 +13748,7 @@ impl eframe::App for ReaderApp {
             }
         }
         self.poll_extensions(ctx);
-        #[cfg(windows)]
+        #[cfg(translation)]
         {
             self.poll_translations(ctx);
             self.prefetch_paged_translations(ctx);
@@ -13785,7 +13785,7 @@ impl eframe::App for ReaderApp {
             self.webtoon_error = None;
             self.webtoon_focus = 0;
         }
-        #[cfg(windows)]
+        #[cfg(translation)]
         if !self.reader_open
             && (self.translation_enabled
                 || self.translation_shown.is_some()
@@ -13833,11 +13833,11 @@ impl eframe::App for ReaderApp {
         }
         let captcha_active = self.captcha.is_active();
         let translation_dialog_open = {
-            #[cfg(windows)]
+            #[cfg(translation)]
             {
                 self.translation_delete_confirm.is_some()
             }
-            #[cfg(not(windows))]
+            #[cfg(not(translation))]
             {
                 false
             }
@@ -13964,7 +13964,7 @@ impl eframe::App for ReaderApp {
                     }
                 });
         }
-        #[cfg(windows)]
+        #[cfg(translation)]
         {
             let pal = self.pal();
             self.translation_delete_dialog(ctx, &pal);

@@ -419,7 +419,7 @@ impl ChapterList {
 
 impl ReaderApp {
     pub(in crate::gui) fn desktop_details(&mut self, ui: &mut Ui, ctx: &Context, idx: usize) {
-        #[cfg(windows)]
+        #[cfg(translation)]
         self.ensure_manga_chapter_translations(idx);
         let p = self.pal();
         let cover = self.cover_texture(ctx, idx);
@@ -606,9 +606,9 @@ impl ReaderApp {
             scroll.show_rows(&mut ui, ROW_HEIGHT, ids.len(), |ui, range| {
                 for &i in &ids[range] {
                     let chapter = &chapters[i];
-                    #[cfg(windows)]
+                    #[cfg(translation)]
                     let translation = self.chapter_translation_info_for(manga, chapter);
-                    #[cfg(not(windows))]
+                    #[cfg(not(translation))]
                     let translation = None;
                     let (open, action) = chapter_row(
                         ui,
