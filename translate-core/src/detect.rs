@@ -78,30 +78,13 @@ impl Detector {
             return self.detect_single(img);
         }
         let (w, h) = (w as i32, h.max(1) as i32);
-        let slice_h = ((w as f32 * 3.0) as i32).max(1);
-        if h <= slice_h {
+        let slices = slice_spans(w, h);
+        if slices.len() == 1 {
             return self.detect_single(img);
         }
-        // Keep every slice at the same, bounded height. The last slice is
-        // shifted up (more overlap with the previous one) instead of merging
-        // with it, which used to create an oversized final slice that squashed
-        // small bottom text when resized to 640x640.
-        let overlap = ((slice_h as f32 * 0.2) as i32).max(1);
-        let effective = (slice_h - overlap).max(1);
-        let num = (((h - overlap) as f32) / effective as f32).ceil().max(1.0) as i32;
-        let span = (h - slice_h).max(0);
         let mut bubbles: Vec<Rect> = Vec::new();
         let mut texts: Vec<Rect> = Vec::new();
-        for s in 0..num {
-            let start = if num <= 1 {
-                0
-            } else {
-                (s as f32 * span as f32 / (num - 1) as f32).round() as i32
-            };
-            let end = if s == num - 1 { h } else { (start + slice_h).min(h) };
-            if end <= start {
-                continue;
-            }
+        for (start, end) in slices {
             let slice = image::imageops::crop_imm(img, 0, start as u32, w as u32, (end - start) as u32).to_image();
             let (mut sb, mut st) = self.detect_single(&slice)?;
             for r in sb.iter_mut() {
@@ -119,6 +102,30 @@ impl Detector {
         texts = merge_boxes_across_slices(&texts, h);
         Ok((bubbles, texts))
     }
+}
+
+/// Vertical spans (start, end) a tall page is cut into for detection.
+fn slice_spans(w: i32, h: i32) -> Vec<(i32, i32)> {
+    // The model works at 640px, so cutting a narrow strip any shorter gains
+    // nothing and could mean hundreds of slices.
+    let slice_h = ((w as f32 * 3.0) as i32).max(640);
+    if h <= slice_h {
+        return vec![(0, h)];
+    }
+    // Keep every slice at the same, bounded height. The last slice is
+    // shifted up (more overlap with the previous one) instead of merging
+    // with it, which used to create an oversized final slice that squashed
+    // small bottom text when resized to 640x640.
+    let overlap = (slice_h as f32 * 0.2) as i32;
+    let effective = slice_h - overlap;
+    let num = (((h - overlap) as f32) / effective as f32).ceil() as i32;
+    let span = h - slice_h;
+    (0..num)
+        .map(|s| {
+            let start = (s as f32 * span as f32 / (num - 1) as f32).round() as i32;
+            (start, if s == num - 1 { h } else { start + slice_h })
+        })
+        .collect()
 }
 
 /// Merge boxes detecting the same object across overlapping slices and drop
@@ -320,11 +327,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn narrow_strips_are_not_cut_into_hundreds_of_slices() {
+        assert_eq!(slice_spans(1, 900).len(), 2);
+        assert_eq!(slice_spans(800, 2400), [(0, 2400)]);
+        let page = slice_spans(800, 10_000);
+        assert!(page.iter().all(|(start, end)| end - start == 2400));
+        assert!(page.windows(2).all(|pair| pair[1].0 < pair[0].1));
+        assert_eq!((page[0].0, page[page.len() - 1].1), (0, 10_000));
+    }
+
+    #[test]
     fn failed_inference_is_an_error_not_an_empty_page() {
         let model = crate::accel::unusable_model("detect");
         let mut detector = Detector::new(&model, crate::Device::Cpu).unwrap();
         let _ = std::fs::remove_file(&model);
         assert!(detector.detect(&RgbImage::new(64, 64), false).is_err());
-        assert!(detector.detect(&RgbImage::new(64, 640), false).is_err());
+        assert!(detector.detect(&RgbImage::new(64, 1000), false).is_err());
     }
 }

@@ -2,7 +2,7 @@
 
 use crate::accel::Device;
 use crate::detect::{build_blocks, sort_blocks, Detector};
-use crate::fonts;
+use crate::fonts::{self, FontSet};
 use crate::imageutil;
 use crate::inpaint::Inpainter;
 use crate::lines::split_lines;
@@ -10,7 +10,6 @@ use crate::ocr::{is_no_space_lang, Recognizer};
 use crate::render::{render_blocks, RenderOptions};
 use crate::translate::{check_cancel, lang_code, translate_openai, GoogleTranslator};
 use crate::types::*;
-use ab_glyph::FontVec;
 use image::RgbImage;
 use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
@@ -74,7 +73,7 @@ pub struct PageOutput {
 /// Standalone text renderer used to redraw a page after an edit (the GUI owns
 /// one so it does not need the whole ONNX pipeline).
 pub struct Renderer {
-    pub font: FontVec,
+    pub font: FontSet,
     pub opt: RenderOptions,
 }
 
@@ -105,7 +104,7 @@ pub struct Pipeline {
     detector: Detector,
     recognizer: Recognizer,
     inpainter: Option<Inpainter>,
-    font: FontVec,
+    font: FontSet,
     opt: RenderOptions,
     cfg: Config,
 }
@@ -242,7 +241,7 @@ impl Pipeline {
         // silinmemeli, aksi hâlde orijinal yazı kaybolur.
         let should_erase = |blk: &TextBlock| -> bool {
             if only_translated {
-                blk.translation.trim().chars().count() >= 2
+                !blk.translation.trim().is_empty()
             } else {
                 !blk.text.trim().is_empty()
             }
@@ -481,7 +480,9 @@ fn crop_line(img: &RgbImage, r: Rect, direction: Direction) -> RgbImage {
 
 /// Keep the mask inside the inscribed ellipse of each speech bubble so the
 /// original bubble outline is never erased and the erase cannot leak past the
-/// bubble. `regions[i]` is the union of block `i`'s mask rectangles.
+/// bubble. Rectangular captions are detected as bubbles too and their lines run
+/// into the corners, so there the lines themselves stay masked, up to the inset
+/// bubble rectangle. `regions[i]` is the union of block `i`'s mask rectangles.
 fn clip_mask_to_bubbles(
     mask: &mut [u8],
     blocks: &[TextBlock],
@@ -506,9 +507,36 @@ fn clip_mask_to_bubbles(
         let cy = (b[1] + b[3]) as f32 / 2.0;
         let rx = (bw / 2.0 - inset).max(1.0);
         let ry = (bh / 2.0 - inset).max(1.0);
+        let margin = inset.ceil() as i32;
+        let inner = [b[0] + margin, b[1] + margin, b[2] - margin, b[3] - margin];
+        let in_ellipse = |x: i32, y: i32| {
+            let dx = (x as f32 - cx) / rx;
+            let dy = (y as f32 - cy) / ry;
+            dx * dx + dy * dy <= 1.0
+        };
+        // Lines cannot reach past the ellipse of a round bubble. If they do,
+        // the generous line padding would run into the straight border.
+        let rectangular = blk.lines.iter().any(|l| {
+            [(l[0], l[1]), (l[2], l[1]), (l[0], l[3]), (l[2], l[3])]
+                .iter()
+                .any(|&(x, y)| !in_ellipse(x, y))
+        });
+        let near_line = |x: i32, y: i32, pad: i32| {
+            blk.lines
+                .iter()
+                .any(|l| contains([l[0] - pad, l[1] - pad, l[2] + pad, l[3] + pad], x, y))
+        };
+        let keep = |x: i32, y: i32| {
+            if in_ellipse(x, y) {
+                !rectangular || contains(blk.rect, x, y) || near_line(x, y, 4)
+            } else {
+                contains(inner, x, y) && near_line(x, y, 0)
+            }
+        };
         // Cover every masked pixel of this block (line boxes can stick out past
         // the bubble) plus the 2px dilation, then clear everything outside the
-        // ellipse. Nothing masked can survive past the bubble after this.
+        // ellipse and the lines. Nothing masked can survive past the bubble
+        // after this.
         let u = merge_boxes(b, r0);
         let region = [
             (u[0] - 6).max(0),
@@ -518,14 +546,16 @@ fn clip_mask_to_bubbles(
         ];
         for y in region[1]..region[3] {
             for x in region[0]..region[2] {
-                let dx = (x as f32 - cx) / rx;
-                let dy = (y as f32 - cy) / ry;
-                if dx * dx + dy * dy > 1.0 {
+                if !keep(x, y) {
                     mask[y as usize * w as usize + x as usize] = 0;
                 }
             }
         }
     }
+}
+
+fn contains(r: Rect, x: i32, y: i32) -> bool {
+    x >= r[0] && x < r[2] && y >= r[1] && y < r[3]
 }
 
 fn fill_rect(mask: &mut [u8], w: u32, h: u32, r: Rect) {
@@ -624,5 +654,47 @@ mod tests {
         assert_eq!(done[1].translation, "…!?", "erased punctuation is drawn back");
         assert_eq!(untranslated(&page(["Let's go", "…!?", "", ""])), 1);
         assert_eq!(untranslated(&page([" ", "", "", ""])), 2);
+    }
+
+    const W: u32 = 400;
+    const H: u32 = 240;
+
+    /// Clips a mask that covers the whole page around one bubble block.
+    fn clipped_mask(bubble: Rect, lines: &[Rect]) -> impl Fn(i32, i32) -> bool {
+        let rect = lines.iter().copied().reduce(merge_boxes).unwrap();
+        let mut blk = TextBlock::new(rect, TextClass::TextBubble, Some(bubble));
+        blk.lines = lines.to_vec();
+        let mut mask = vec![255u8; (W * H) as usize];
+        clip_mask_to_bubbles(&mut mask, &[blk], &[Some([0, 0, W as i32, H as i32])], W, H);
+        move |x, y| mask[y as usize * W as usize + x as usize] > 0
+    }
+
+    #[test]
+    fn caption_lines_are_erased_into_the_corners_but_not_the_border() {
+        let masked = clipped_mask([20, 20, 380, 220], &[[30, 28, 370, 70], [30, 170, 370, 212]]);
+        for (x, y) in [(31, 29), (369, 29), (31, 211), (369, 211)] {
+            assert!(masked(x, y), "letter at {x},{y} must be erased");
+        }
+        for (x, y) in [(20, 120), (21, 50), (379, 50), (200, 20), (200, 219), (25, 25)] {
+            assert!(!masked(x, y), "border at {x},{y} must stay");
+        }
+        // The detected box is often a little larger than the caption, so the
+        // padding of the middle line must not reach its real border.
+        let masked = clipped_mask([20, 20, 380, 220], &[[40, 28, 360, 70], [40, 100, 360, 140]]);
+        assert!(masked(37, 120) && !masked(28, 120) && !masked(372, 120));
+        // A line box reaching past the caption still stops at its border.
+        let masked = clipped_mask([20, 20, 380, 220], &[[10, 28, 390, 70]]);
+        assert!(!masked(21, 50) && !masked(379, 50) && masked(30, 50));
+    }
+
+    #[test]
+    fn round_bubbles_keep_their_outline() {
+        let masked = clipped_mask([20, 20, 380, 220], &[[90, 70, 310, 110], [90, 130, 310, 170]]);
+        assert!(masked(200, 120));
+        for step in 0..360 {
+            let a = (step as f32).to_radians();
+            let (x, y) = (200.0 + 179.0 * a.cos(), 120.0 + 99.0 * a.sin());
+            assert!(!masked(x as i32, y as i32), "outline erased at {x},{y}");
+        }
     }
 }

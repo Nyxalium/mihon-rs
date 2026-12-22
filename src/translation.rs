@@ -537,6 +537,21 @@ pub fn migrate_root_cache(old_root: &Path, new_root: &Path) -> Result<(), String
     migrate_root_cache_in(&base, old_root, new_root)
 }
 
+/// Opaque page pixels. Transparent areas become white, as the reader shows them.
+fn flatten_page(decoded: image::DynamicImage) -> image::RgbImage {
+    if !decoded.color().has_alpha() {
+        return decoded.into_rgb8();
+    }
+    let rgba = decoded.into_rgba8();
+    image::RgbImage::from_fn(rgba.width(), rgba.height(), |x, y| {
+        let [r, g, b, alpha] = rgba.get_pixel(x, y).0;
+        let alpha = u32::from(alpha);
+        let flatten =
+            |channel: u8| ((u32::from(channel) * alpha + 255 * (255 - alpha)) / 255) as u8;
+        image::Rgb([flatten(r), flatten(g), flatten(b)])
+    })
+}
+
 /// The original text is already erased, so a page with a missing translation
 /// would keep an empty bubble if it were saved.
 fn check_translated(blocks: &[TextBlock]) -> Result<(), String> {
@@ -582,7 +597,7 @@ fn translate_page(
     let bytes = crate::local::read_page(&key.chapter_path, &key.page_name)?;
     let decoded = image::load_from_memory(&bytes)
         .map_err(|error| crate::trf!("Sayfa görseli çözülemedi: {error}", "Could not decode page image: {error}"))?;
-    let rgb = decoded.to_rgb8();
+    let rgb = flatten_page(decoded);
     if cancel.load(Ordering::Relaxed) {
         return Ok(None);
     }
@@ -725,6 +740,15 @@ mod tests {
         assert!(check_translated(&blocks).unwrap_err().contains('1'));
         blocks[1].translation = "metin".into();
         assert_eq!(check_translated(&blocks), Ok(()));
+    }
+
+    #[test]
+    fn transparent_pages_are_flattened_onto_white() {
+        let page = image::RgbaImage::from_fn(3, 1, |x, _| {
+            image::Rgba([0, 0, 0, [0, 128, 255][x as usize]])
+        });
+        let flat = flatten_page(image::DynamicImage::ImageRgba8(page));
+        assert_eq!(flat.as_raw(), &[255, 255, 255, 127, 127, 127, 0, 0, 0]);
     }
 
     #[test]
